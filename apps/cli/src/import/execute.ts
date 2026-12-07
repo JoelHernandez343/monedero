@@ -15,6 +15,29 @@ export interface ImportResult {
 
 const CONCURRENCY = 8;
 
+/** `map.get(key)`, or a clear error instead of an undefined that JSON would silently drop. */
+function lookup<K, V>(map: ReadonlyMap<K, V>, key: K, what: string): V {
+  const value = map.get(key);
+  if (value === undefined) throw new Error(`Unknown ${what}: ${String(key)}`);
+  return value;
+}
+
+/** References the plan makes to the API's catalog that the catalog does not have. */
+export function missingReferences(
+  plan: ImportPlan,
+  catalog: { accountCodes: ReadonlySet<string>; categoryCodes: ReadonlySet<string>; parties: ReadonlySet<string> },
+): string[] {
+  const lines = plan.transactions.flatMap((tx) => tx.lines);
+  const codes = new Set(lines.flatMap((line) => ('code' in line.account ? [line.account.code] : [])));
+  const categories = new Set(lines.flatMap((line) => (line.category ? [line.category] : [])));
+  const parties = new Set(plan.schedules.flatMap((s) => (s.recurring?.sharedWithParty ? [s.recurring.sharedWithParty] : [])));
+  return [
+    ...[...codes].filter((code) => !catalog.accountCodes.has(code)).map((code) => `ledger account ${code}`),
+    ...[...categories].filter((code) => !catalog.categoryCodes.has(code)).map((code) => `category ${code}`),
+    ...[...parties].filter((name) => !catalog.parties.has(name)).map((name) => `party ${name}`),
+  ];
+}
+
 /** Runs `work` over `items`, at most CONCURRENCY at a time. */
 async function inParallel<T>(items: T[], work: (item: T) => Promise<void>, onDone: () => void): Promise<void> {
   let next = 0;
@@ -46,6 +69,14 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
   const categoryToId = new Map(categories.map((c) => [c.code, c.id]));
   const partyToId = new Map(parties.map((p) => [p.display_name, p.id]));
 
+  // Fail before writing anything if the plan points at something the API lacks.
+  const missing = missingReferences(plan, {
+    accountCodes: new Set(codeToId.keys()), categoryCodes: new Set(categoryToId.keys()), parties: new Set(partyToId.keys()),
+  });
+  if (missing.length > 0) {
+    throw new Error(`The API is missing what the import needs (check your seed and workbook.json):\n  ${missing.join('\n  ')}`);
+  }
+
   // Cards
   const cards = new Map<string, { financialAccountId: string; ledgerAccountId: string }>();
   for (const [i, card] of plan.cards.entries()) {
@@ -67,7 +98,7 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
   let done = 0;
   await inParallel(plan.cycles, async (cycle) => {
     const response = await api.post<{ cycleId: string; created: boolean }>('/card-cycles', {
-      accountId: cards.get(cycle.card)!.financialAccountId,
+      accountId: lookup(cards, cycle.card, 'card').financialAccountId,
       startsOn: cycle.startsOn,
       closesOn: cycle.closesOn,
       dueOn: cycle.dueOn,
@@ -84,7 +115,7 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
     const response = await api.post<{ created: boolean; occurrences: { id: string; sequenceNo: number }[] }>('/schedules', {
       type: schedule.type,
       idempotencyKey: schedule.key,
-      accountId: cards.get(schedule.card)!.financialAccountId,
+      accountId: lookup(cards, schedule.card, 'card').financialAccountId,
       concept: schedule.concept,
       status: schedule.status,
       startsOn: schedule.startsOn,
@@ -93,7 +124,7 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
       ...(schedule.recurring ? {
         recurring: {
           direction: 'OUTFLOW', cadence: 'MONTHLY', ...recurring,
-          ...(sharedWithParty ? { sharedWithPartyId: partyToId.get(sharedWithParty) } : {}),
+          ...(sharedWithParty ? { sharedWithPartyId: lookup(partyToId, sharedWithParty, 'party') } : {}),
         },
       } : {}),
       occurrences: schedule.occurrences,
@@ -103,11 +134,8 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
   }, () => onProgress({ stage: 'MSI y cargos fijos', done: ++done, total: plan.schedules.length }));
 
   // Transactions
-  const ledgerId = (ref: LedgerRef) => {
-    const id = 'card' in ref ? cards.get(ref.card)?.ledgerAccountId : codeToId.get(ref.code);
-    if (!id) throw new Error(`Unknown ledger account ${JSON.stringify(ref)}`);
-    return id;
-  };
+  const ledgerId = (ref: LedgerRef) =>
+    ('card' in ref ? lookup(cards, ref.card, 'card').ledgerAccountId : lookup(codeToId, ref.code, 'ledger account'));
   const toRequest = (tx: PlanTransaction) => ({
     type: tx.type,
     effectiveDate: tx.effectiveDate,
@@ -116,10 +144,10 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
     entries: tx.lines.map((line) => ({
       ledgerAccountId: ledgerId(line.account),
       amountAtoms: line.amountAtoms,
-      ...(line.category ? { categoryId: categoryToId.get(line.category) } : {}),
-      ...(line.cycle ? { cardCycleId: cycles.get(`${line.cycle.card}|${line.cycle.closesOn}`) } : {}),
+      ...(line.category ? { categoryId: lookup(categoryToId, line.category, 'category') } : {}),
+      ...(line.cycle ? { cardCycleId: lookup(cycles, `${line.cycle.card}|${line.cycle.closesOn}`, 'card cycle') } : {}),
     })),
-    ...(tx.fulfills ? { fulfillsOccurrenceId: occurrences.get(`${tx.fulfills.scheduleKey}|${tx.fulfills.sequenceNo}`) } : {}),
+    ...(tx.fulfills ? { fulfillsOccurrenceId: lookup(occurrences, `${tx.fulfills.scheduleKey}|${tx.fulfills.sequenceNo}`, 'scheduled occurrence') } : {}),
   });
 
   done = 0;

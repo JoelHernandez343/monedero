@@ -296,11 +296,16 @@ function ExpenseForm({ onDone }: { onDone: (message: string) => void }) {
   );
 }
 
-// The general expense ledger account; categories classify the spending.
+// The general expense ledger account; categories classify the spending. Only a
+// found id is cached: a failed lookup is retried on the next save.
 let expenseAccount: Promise<string> | undefined;
 function expenseAccountId(): Promise<string> {
-  expenseAccount ??= api.get<{ id: string; code: string }[]>('/ledger-accounts')
-    .then((rows) => rows.find((r) => r.code === 'expense:general')!.id);
+  expenseAccount ??= api.get<{ id: string; code: string }[]>('/ledger-accounts').then((rows) => {
+    const account = rows.find((r) => r.code === 'expense:general');
+    if (!account) throw new Error('The API has no expense:general ledger account (see db/seed.sql)');
+    return account.id;
+  });
+  expenseAccount.catch(() => { expenseAccount = undefined; });
   return expenseAccount;
 }
 

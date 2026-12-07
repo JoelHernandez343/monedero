@@ -60,7 +60,9 @@ async function main(): Promise<void> {
   }
 }
 
+// exitCode, not process.exit: exiting at once can cut output still being
+// written to a pipe.
 main().catch((error: unknown) => {
   console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
-  process.exit(1);
+  process.exitCode = 1;
 });
