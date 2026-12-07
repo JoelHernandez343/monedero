@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+#MISE description="Start everything locally: PostgreSQL (schema created on first run) and the API with watch mode"
+#MISE depends=["db:up"]
+set -euo pipefail
+
+# First run only: create the schema and seed data. Existing data is never reset.
+initialized=$(podman exec monedero-db psql -U monedero -d monedero -tAc \
+  "select to_regclass('public.workspace') is not null")
+if [ "$initialized" != "t" ]; then
+  mise-tasks/db/reset
+fi
+
+exec bun --watch apps/api/src/dev.ts

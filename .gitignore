@@ -1,0 +1,15 @@
+.DS_store
+node_modules/
+
+# Personal data must never be committed, wherever it ends up.
+*.xlsx
+*.dump
+cards.json
+
+# User inputs and CLI outputs: only the examples in data/ are versioned.
+/data/*
+!/data/*.example.*
+/out/
+
+# Personal mise overrides, e.g. MONEDERO_DATA_DIR.
+mise.local.toml

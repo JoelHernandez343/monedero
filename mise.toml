@@ -1,0 +1,64 @@
+# Tool versions and project tasks. Run `mise tasks` to list them.
+#
+# One-line tasks live here; multi-line tasks are scripts in mise-tasks/, where
+# the path is the task name (mise-tasks/db/reset -> db:reset).
+#
+# Bun is the local toolchain (install, dev server, unit tests). Node 24 is the
+# AWS Lambda runtime, so the API is also run and end-to-end tested on Node.
+
+[tools]
+bun = "1.4.5"
+node = "24"
+
+[env]
+DATABASE_URL = "postgres://monedero:monedero@localhost:5432/monedero"
+# Fixed workspace from db/seed.sql until authentication exists.
+MONEDERO_WORKSPACE_ID = "00000000-0000-7000-8000-000000000001"
+PORT = "3000"
+# CLI inputs (cards.json) and outputs (exports/, backups/). Relative to the repo
+# root; override them in mise.local.toml (not in git) to keep data elsewhere.
+MONEDERO_DATA_DIR = "data"
+MONEDERO_OUTPUT_DIR = "out"
+
+# --- Database (PostgreSQL 16 in Podman) --------------------------------------
+
+[tasks."db:down"]
+description = "Stop PostgreSQL (data stays in the monedero-pgdata volume)"
+run = "podman stop monedero-db"
+
+[tasks."db:psql"]
+description = "Open an interactive psql session"
+run = "podman exec -it monedero-db psql -U monedero -d monedero"
+
+[tasks."db:query"]
+description = "Run one SQL statement, e.g. mise run db:query 'select * from v_account_balance'"
+usage = 'arg "<sql>" help="SQL to run"'
+run = 'podman exec -i monedero-db psql -U monedero -d monedero -c "$usage_sql"'
+
+[tasks."db:types"]
+description = "Regenerate Kysely types from the local database"
+run = "bun run --cwd apps/api db:types"
+
+# --- API ----------------------------------------------------------------------
+
+[tasks."api:dev"]
+description = "Run the API on Bun with watch mode"
+run = "bun --watch apps/api/src/dev.ts"
+
+[tasks."api:node"]
+description = "Run the API on Node 24 (the Lambda runtime)"
+run = "node apps/api/src/node.ts"
+
+# --- Checks -------------------------------------------------------------------
+
+[tasks.test]
+description = "Unit tests (Bun): API and CLI"
+run = ["bun test --cwd apps/api", "bun test --cwd apps/cli"]
+
+[tasks.typecheck]
+description = "Type-check the API (Node types only), the CLI, and their tests"
+run = ["bun run --cwd apps/api typecheck", "bun run --cwd apps/cli typecheck"]
+
+[tasks.check]
+description = "Fast checks without a database: portability, types, and unit tests"
+depends = ["check:portable", "typecheck", "test"]

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Monedero CLI: mise run cli -- import <folder> --dry-run, mise run cli -- --help"
+#USAGE arg "[args]..." help="Arguments for the CLI" var=#true
+set -euo pipefail
+
+# Interactive mode when called without arguments.
+exec apps/cli/bin/monedero "$@"

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Run every check: portability, types, unit tests, generated types, and Node 24 e2e (pre-push hook)"
+#MISE depends=["check", "test:e2e"]
+set -euo pipefail
+
+# test:e2e left monedero_test freshly reset from db/, so the generated Kysely
+# types must match it exactly; otherwise run `mise run db:types`.
+DATABASE_URL="postgres://monedero:monedero@localhost:5432/monedero_test" \
+  bun run --cwd apps/api db:types:verify
+
+echo "All checks passed"

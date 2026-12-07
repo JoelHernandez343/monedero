@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="One-time setup: tools, dependencies, and git hooks"
+set -euo pipefail
+
+mise install
+bun install
+# Use the versioned hooks in .githooks/ (pre-push runs `mise run check:all`).
+git config core.hooksPath .githooks
+# Card definitions are personal and stay out of git; start from the example.
+# MONEDERO_DATA_DIR (default data/) can move them, e.g. in mise.local.toml.
+cards="${MONEDERO_DATA_DIR:-data}/cards.json"
+if [ ! -f "$cards" ]; then
+  mkdir -p "$(dirname "$cards")"
+  cp data/cards.example.json "$cards"
+  echo "Created $cards from the example: fill in your cards"
+fi
+echo "Setup complete. Start everything with: mise run dev"

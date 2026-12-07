@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Stop PostgreSQL and the Podman VM (data stays in the volume)"
+set -uo pipefail
+
+podman stop monedero-db >/dev/null 2>&1 || true
+podman machine stop >/dev/null 2>&1 || true
+echo "PostgreSQL and the Podman VM are stopped"

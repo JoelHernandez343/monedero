@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+#MISE description="Recreate the schema from db/ and load seed data (refuses to wipe transactions without --force)"
+#MISE depends=["db:up"]
+#USAGE flag "--force" help="Wipe the database even if it already contains transactions"
+set -euo pipefail
+
+# Target database: `monedero` holds your data; the e2e tests use `monedero_test`.
+db="${MONEDERO_DB:-monedero}"
+
+# psql inside the container; statements run in autocommit mode, one per
+# transaction, as Aurora DSQL requires for DDL.
+psql() { podman exec -i monedero-db psql -U monedero -d "$db" -v ON_ERROR_STOP=1 -q "$@"; }
+
+# Create the database on first use (the container only creates `monedero`).
+exists=$(podman exec monedero-db psql -U monedero -d postgres -tAc \
+  "select 1 from pg_database where datname = '$db'")
+if [ "$exists" != "1" ]; then
+  podman exec monedero-db createdb -U monedero "$db"
+fi
+
+# Protect real data: never wipe recorded transactions by accident.
+if [ "${usage_force:-false}" != "true" ] && [ "${MONEDERO_DB_FORCE:-}" != "1" ]; then
+  count=$(psql -tAc 'select count(*) from financial_transaction' 2>/dev/null || echo 0)
+  if [ "$count" != "0" ]; then
+    echo "Database '$db' has $count transactions. Back it up with 'mise run db:backup'," >&2
+    echo "then run 'mise run db:reset --force' to wipe it." >&2
+    exit 1
+  fi
+fi
+
+psql -c 'set client_min_messages = warning; drop schema public cascade; create schema public;'
+psql < db/schema.sql
+# db/indexes.sql uses DSQL syntax; PostgreSQL does not know the ASYNC keyword.
+sed 's/INDEX ASYNC/INDEX/' db/indexes.sql | psql
+psql < db/views.sql
+psql < db/seed.sql
+# Your own parties, accounts, and categories (not in git). Empty
+# MONEDERO_DATA_SEED skips it: the e2e tests never load personal data.
+data_seed="${MONEDERO_DATA_SEED-${MONEDERO_DATA_DIR:-data}/seed.sql}"
+if [ -n "$data_seed" ] && [ -f "$data_seed" ]; then
+  psql < "$data_seed"
+  echo "Loaded personal seed $data_seed"
+fi
+# Extra SQL files to load after the seed, e.g. db/fixtures/e2e.sql for tests.
+for fixture in ${MONEDERO_DB_FIXTURES:-}; do
+  psql < "$fixture"
+done
+
+echo "Database '$db' reset with seed data"

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Fail if application code uses Bun-only APIs"
+set -euo pipefail
+
+# Application code must run unchanged on Node 24 (the Lambda runtime), so
+# apps/api/src may not use the Bun global or import from "bun".
+if grep -rnE '\bBun\.|from "bun' apps/api/src; then
+  echo "Bun-only APIs found in apps/api/src: application code must run on Node 24" >&2
+  exit 1
+fi
+echo "No Bun-only APIs in apps/api/src"

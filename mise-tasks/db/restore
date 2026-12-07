@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+#MISE description="Replace the monedero database with a backup from db:backup"
+#MISE depends=["db:up"]
+#USAGE arg "<file>" help="Backup file, e.g. out/backups/monedero-20261117-210000.dump"
+set -euo pipefail
+
+file="$usage_file"
+[ -f "$file" ] || { echo "No such backup: $file" >&2; exit 1; }
+
+# Start from an empty schema so the restore is an exact copy of the backup.
+# pg_dump does not include the `public` schema itself, so recreate it empty.
+podman exec monedero-db psql -U monedero -d monedero -v ON_ERROR_STOP=1 -q \
+  -c 'set client_min_messages = warning; drop schema if exists public cascade; create schema public;'
+podman exec -i monedero-db pg_restore -U monedero -d monedero --no-owner --exit-on-error < "$file"
+echo "Database 'monedero' restored from $file"

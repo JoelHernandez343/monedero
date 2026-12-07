@@ -1,0 +1,91 @@
+# Monedero
+
+Personal finance app migrating from spreadsheet workbooks to a ledger-based API: a TypeScript API (`apps/api`, Bun locally and Node 24 on AWS Lambda) over PostgreSQL, and a terminal client (`apps/cli`).
+
+## Documents
+
+The executable schema is versioned in [`db/`](db/): `schema.sql` (tables), `indexes.sql`
+(Aurora DSQL syntax), `views.sql`, and `seed.sql` (a generic base catalog). It holds only what the application uses today; tables for later features arrive with them.
+
+## Local development
+
+Requirements: [mise](https://mise.jdx.dev) and [Podman](https://podman.io). mise installs the pinned Bun and Node versions.
+
+```sh
+mise run setup   # once: tools, dependencies, and the git pre-push hook
+mise run dev     # PostgreSQL (schema created on first run) + API with watch mode on :3000
+mise run down    # stop PostgreSQL and the Podman VM
+```
+
+| Task | What it does |
+| --- | --- |
+| `mise run dev` / `down` | Start or stop everything |
+| `mise run check` | Fast checks without a database: Bun-API portability, type-check, unit tests (Bun) |
+| `mise run check:all` | Everything, including generated-type freshness and end-to-end tests on Node 24. Runs on `git push` |
+| `mise run test:e2e` | End-to-end tests on Node 24 against the separate `monedero_test` database |
+| `mise run db:up` / `db:down` | Start or stop PostgreSQL only |
+| `mise run db:psql` | Interactive `psql` inside the container |
+| `mise run db:query 'select ...'` | Run one SQL statement |
+| `mise run db:backup` | Back up your data to `out/backups/` (not in git) |
+| `mise run db:restore <file>` | Replace your data with a backup |
+| `mise run db:reset` | Recreate the schema from `db/` with the base catalog and your personal seed (`data/seed.sql`, if present); refuses if transactions exist unless `--force` |
+| `mise run db:types` | Regenerate Kysely types (`apps/api/src/db/types.ts`) after a schema change |
+| `mise run db:destroy` | Remove the container and its data volume |
+| `mise run api:node` | Run the API on Node 24, the Lambda runtime |
+
+One-line tasks are defined in `mise.toml`; multi-line tasks are scripts in [`mise-tasks/`](mise-tasks/), where the path is the task name (`mise-tasks/db/reset` → `db:reset`).
+
+### CLI
+
+`apps/cli` is a terminal client for the API (Bun + [Ink](https://github.com/vadimdemedes/ink)). Run it with `mise run cli -- <command>`, or link the launcher once: `ln -s "$PWD/apps/cli/bin/monedero" ~/.local/bin/monedero`.
+
+| Command | What it does |
+| --- | --- |
+| `monedero` | Interactive mode: balances, card cycles, monthly spending, MSI and fixed charges, recent transactions, and a form to record an expense |
+| `monedero import <folder> [--dry-run] [--until YYYY-MM-DD]` | Imports `balance.xlsx` (debt, balance, deferred, fixed). Each amount inside a formula becomes its own transaction, keyed by its source cell, so importing again changes nothing. Rows after `--until` (default: today) are plans and are skipped, except MSI schedules |
+| `monedero summary [--workbooks <folder>] [--all]` | API summary; with `--workbooks`, compares every card cycle (`debt!N` minus projections) and fortnight (`balance!G`, `C`, `G+C+D`) against the workbook |
+| `monedero export [file.xlsx]` | Generates the `debt` and `balance` sheets from the API, with the workbook's formulas. Default: `out/exports/balance-<date>.xlsx` |
+
+Card definitions (names in the workbook, limits, payment window) are personal, so they live outside git in `data/cards.json`; `mise run setup` creates it from [`data/cards.example.json`](data/cards.example.json) for you to fill in. Set `MONEDERO_CARDS` to use another file.
+
+### Inputs, outputs, and personal data
+
+| Folder | Holds | Environment variable |
+| --- | --- | --- |
+| `data/` | Your inputs: `seed.sql` (your parties, bank accounts, and categories), `cards.json`, and, for example, workbook copies | `MONEDERO_DATA_DIR` |
+| `out/` | Generated files: `exports/` from the CLI, `backups/` from `db:backup` | `MONEDERO_OUTPUT_DIR` |
+
+Both are ignored by git, except the `*.example.*` files in `data/` (copy them without `.example` to start); so are `*.xlsx`, `*.dump`, and `cards.json` anywhere in the repository. Relative paths are taken from the repository root. To keep your data somewhere else, set the variables in `mise.local.toml` (ignored by git), which mise and the CLI launcher load:
+
+```toml
+[env]
+MONEDERO_DATA_DIR = "{{config_root}}/../finance-data/data"
+MONEDERO_OUTPUT_DIR = "{{config_root}}/../finance-data/out"
+```
+
+Importing an outdated copy: pass the date the copy was taken as `--until`, otherwise its future rows (plans at the time) are imported as facts. To replace imported data with newer workbooks: `mise run db:backup`, `mise run db:reset --force`, then import.
+
+### Where your data lives
+
+Everything you post to the local API is stored in the `monedero` database, inside the `monedero-pgdata` Podman volume. It survives `down`, restarts, and container recreation; only `db:destroy` or `db:reset --force` delete it. Tests use a separate `monedero_test` database and never touch your data. Take a `db:backup` before schema changes.
+
+Money travels as strings of integer atoms (1 MXN = 10,000 atoms). Example:
+
+```sh
+curl -X POST localhost:3000/transactions -H 'content-type: application/json' -d '{
+  "type": "CASH_EXPENSE", "effectiveDate": "2026-11-12", "description": "Café",
+  "idempotencyKey": "cafe-1",
+  "entries": [
+    { "ledgerAccountId": "00000000-0000-7000-8000-000000000307", "amountAtoms": "500000" },
+    { "ledgerAccountId": "00000000-0000-7000-8000-000000000302", "amountAtoms": "-500000" }
+  ]}'
+curl localhost:3000/balances
+```
+
+## Workbook copies
+
+Workbook snapshots are personal data: keep them outside git, one folder per copy (for example `data/xlsx/2026-12-06/`). Each folder holds `balance.xlsx` and, later, `costco.xlsx` and `parents_balance.xlsx`; the CLI imports and compares a whole folder. They are the regression inputs for the migration: test fixtures derived from them use fictional amounts.
+
+## Current status
+
+The relational data model is defined in `db/`. The API posts balanced transactions and reports balances, card-cycle debt, cash per fortnight, and schedules (MSI and fixed charges). The CLI imports `balance.xlsx` and reproduces every card cycle and fortnight of the workbook to the cent. Next: importing `costco.xlsx` and `parents_balance.xlsx`, then authentication and deployment.

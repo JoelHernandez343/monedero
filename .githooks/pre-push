@@ -1,0 +1,10 @@
+#!/usr/bin/env sh
+# Runs every check before a push. Skip once with: git push --no-verify
+# Enabled by `mise run setup` (git config core.hooksPath .githooks).
+
+if ! command -v mise >/dev/null 2>&1; then
+  echo "pre-push: mise is not on PATH; install it or push with --no-verify" >&2
+  exit 1
+fi
+
+exec mise run check:all

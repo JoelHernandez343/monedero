@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+#MISE description="Back up the monedero database to <output>/backups/ (default out/, not in git)"
+#MISE depends=["db:up"]
+set -euo pipefail
+
+# Same output folder as the CLI: MONEDERO_OUTPUT_DIR, default out/ (relative to the repo root).
+dir="${MONEDERO_OUTPUT_DIR:-out}/backups"
+mkdir -p "$dir"
+file="$dir/monedero-$(date +%Y%m%d-%H%M%S).dump"
+
+# Custom format (-Fc): compressed, and restorable table by table with pg_restore.
+podman exec monedero-db pg_dump -U monedero -d monedero -Fc > "$file"
+echo "Backup written to $file"
