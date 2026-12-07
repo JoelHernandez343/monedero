@@ -46,6 +46,8 @@ One-line tasks are defined in `mise.toml`; multi-line tasks are scripts in [`mis
 | `monedero summary [--workbooks <folder>] [--all]` | API summary; with `--workbooks`, compares every card cycle (`debt!N` minus projections) and fortnight (Left, reserved envelopes, and their total) against the workbook |
 | `monedero export [file.xlsx]` | Generates the `debt` and `balance` sheets from the API, with the workbook's formulas. Default: `out/exports/balance-<date>.xlsx` |
 
+Add `--json` to `import`, `summary`, or `export` to get the result as JSON on stdout (amounts as strings of atoms); progress and errors go to stderr, and a failed import exits with code 1.
+
 How the workbook maps onto Monedero is personal, so it lives outside git in `data/workbook.json`: file names in an import folder, the credit cards to import (names in the workbook, limits, payment window), and the ledger accounts its columns post to (what can be spent, reserved envelopes, receivables). `mise run setup` creates it from [`data/workbook.example.json`](data/workbook.example.json) for you to fill in. Set `MONEDERO_WORKBOOK` to use another file.
 
 ### Inputs, outputs, and personal data
