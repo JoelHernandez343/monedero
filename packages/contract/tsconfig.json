@@ -1,0 +1,8 @@
+{
+  // The contract runs wherever its clients do (Node, Bun): no runtime types.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": []
+  },
+  "include": ["src"]
+}

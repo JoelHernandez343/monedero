@@ -1,0 +1,93 @@
+import { z } from 'zod';
+import { atoms, id, isoDate, month, positiveAtoms, transactionType } from './primitives.ts';
+
+// Request bodies and query strings. The API validates with them (z.output, with
+// bigint amounts); clients build them as z.input, with amounts as strings.
+
+export const createCard = z.object({
+  name: z.string().min(1),
+  type: z.literal('CREDIT_CARD'),
+  creditLimitAtoms: positiveAtoms.optional(),
+  closingDay: z.number().int().min(1).max(31).optional(),
+  paymentWindowDays: z.number().int().min(0).optional(),
+  aliases: z.array(z.object({ alias: z.string().min(1), sourceSystem: z.string().min(1) })).default([]),
+});
+
+export const createCycle = z.object({
+  accountId: id,
+  startsOn: isoDate,
+  closesOn: isoDate,
+  dueOn: isoDate,
+});
+
+export const entry = z.object({
+  ledgerAccountId: id,
+  amountAtoms: atoms.refine((value) => value !== 0n, 'Amount cannot be zero'),
+  categoryId: id.optional(),
+  cardCycleId: id.optional(),
+  memo: z.string().optional(),
+  externalRef: z.string().min(1).optional(),
+});
+
+export const postTransaction = z.object({
+  type: transactionType,
+  effectiveDate: isoDate,
+  occurredAt: z.iso.datetime({ offset: true }).transform((value) => new Date(value)).optional(),
+  description: z.string().min(1),
+  merchantPartyId: id.optional(),
+  note: z.string().optional(),
+  idempotencyKey: z.string().min(1),
+  entries: z.array(entry).min(2, 'A transaction needs at least two entries'),
+  fulfillsOccurrenceId: id.optional(),
+});
+
+export const listTransactions = z.object({
+  from: isoDate.optional(),
+  to: isoDate.optional(),
+  limit: z.coerce.number().int().min(1).max(10_000).default(50),
+  type: transactionType.optional(),
+});
+
+export const occurrence = z.object({
+  sequenceNo: z.number().int().positive(),
+  dueOn: isoDate,
+  expectedAtoms: positiveAtoms,
+  state: z.enum(['SCHEDULED', 'SKIPPED', 'CANCELLED']).default('SCHEDULED'),
+});
+
+export const createSchedule = z.object({
+  type: z.enum(['INSTALLMENT', 'RECURRING']),
+  idempotencyKey: z.string().min(1),
+  accountId: id,
+  concept: z.string().min(1),
+  status: z.enum(['ACTIVE', 'PAUSED', 'COMPLETED', 'CANCELLED']),
+  startsOn: isoDate,
+  endsOn: isoDate.optional(),
+  installment: z.object({
+    totalAtoms: positiveAtoms,
+    installmentCount: z.number().int().positive(),
+    roundingMode: z.enum(['HALF_EVEN', 'HALF_UP', 'LAST_ABSORBS']).default('LAST_ABSORBS'),
+  }).optional(),
+  recurring: z.object({
+    direction: z.enum(['INFLOW', 'OUTFLOW']),
+    expectedAtoms: positiveAtoms,
+    cadence: z.enum(['WEEKLY', 'FORTNIGHTLY', 'MONTHLY', 'YEARLY']),
+    expectedDay: z.number().int().min(1).max(31).optional(),
+    autoPay: z.boolean().default(false),
+    sharedWithPartyId: id.optional(),
+    shareNumerator: z.number().int().positive().optional(),
+    shareDenominator: z.number().int().positive().optional(),
+  }).optional(),
+  occurrences: z.array(occurrence).default([]),
+});
+
+export const balancesQuery = z.object({ asOf: isoDate.optional() });
+export const spendingQuery = z.object({ month });
+export const debtReportQuery = z.object({ from: isoDate.optional(), to: isoDate.optional() });
+
+export type CreateCardInput = z.input<typeof createCard>;
+export type CreateCycleInput = z.input<typeof createCycle>;
+export type PostTransactionInput = z.input<typeof postTransaction>;
+export type CreateScheduleInput = z.input<typeof createSchedule>;
+export type CreateSchedule = z.output<typeof createSchedule>;
+export type PostTransaction = z.output<typeof postTransaction>;

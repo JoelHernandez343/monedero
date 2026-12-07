@@ -96,7 +96,7 @@ function defaultFile(): string {
 export async function runExport(target: string | undefined): Promise<void> {
   const file = target ?? defaultFile();
   mkdirSync(dirname(file), { recursive: true });
-  const [debt, cash] = await Promise.all([api.get<DebtReportRow[]>('/reports/debt'), api.get<CashReportRow[]>('/reports/cash')]);
+  const [debt, cash] = await Promise.all([api.debtReport(), api.cashReport()]);
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'Monedero';
   debtSheet(workbook, debt);

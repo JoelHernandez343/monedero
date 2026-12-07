@@ -1,13 +1,6 @@
+import type { TransactionType } from '@monedero/contract';
 import type { Database } from '../db/client.ts';
 import { uuidv7 } from '../ids.ts';
-
-export const TRANSACTION_TYPES = [
-  'PURCHASE', 'INCOME', 'YIELD', 'CARD_PAYMENT', 'REIMBURSEMENT',
-  'CASH_EXPENSE', 'ENVELOPE_TRANSFER', 'REFUND', 'CORRECTION',
-  'REWARD_REDEMPTION', 'OPENING_BALANCE', 'OBLIGATION_RECOGNITION',
-] as const;
-
-export type TransactionType = (typeof TRANSACTION_TYPES)[number];
 
 export interface EntryInput {
   ledgerAccountId: string;

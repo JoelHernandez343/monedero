@@ -1,45 +1,10 @@
 import { zValidator } from '@hono/zod-validator';
+import { type CreateSchedule, requests, type responses } from '@monedero/contract';
 import { Hono } from 'hono';
-import { z } from 'zod';
 import type { Database } from '../db/client.ts';
-import { isoDate, money, positiveAtoms } from '../http.ts';
+import { type Body, money } from '../http.ts';
 import { uuidv7 } from '../ids.ts';
 import { LedgerError } from '../ledger/post-transaction.ts';
-
-const occurrenceSchema = z.object({
-  sequenceNo: z.number().int().positive(),
-  dueOn: isoDate,
-  expectedAtoms: positiveAtoms,
-  state: z.enum(['SCHEDULED', 'SKIPPED', 'CANCELLED']).default('SCHEDULED'),
-});
-
-const createScheduleSchema = z.object({
-  type: z.enum(['INSTALLMENT', 'RECURRING']),
-  idempotencyKey: z.string().min(1),
-  accountId: z.uuid(),
-  concept: z.string().min(1),
-  status: z.enum(['ACTIVE', 'PAUSED', 'COMPLETED', 'CANCELLED']),
-  startsOn: isoDate,
-  endsOn: isoDate.optional(),
-  installment: z.object({
-    totalAtoms: positiveAtoms,
-    installmentCount: z.number().int().positive(),
-    roundingMode: z.enum(['HALF_EVEN', 'HALF_UP', 'LAST_ABSORBS']).default('LAST_ABSORBS'),
-  }).optional(),
-  recurring: z.object({
-    direction: z.enum(['INFLOW', 'OUTFLOW']),
-    expectedAtoms: positiveAtoms,
-    cadence: z.enum(['WEEKLY', 'FORTNIGHTLY', 'MONTHLY', 'YEARLY']),
-    expectedDay: z.number().int().min(1).max(31).optional(),
-    autoPay: z.boolean().default(false),
-    sharedWithPartyId: z.uuid().optional(),
-    shareNumerator: z.number().int().positive().optional(),
-    shareDenominator: z.number().int().positive().optional(),
-  }).optional(),
-  occurrences: z.array(occurrenceSchema).default([]),
-});
-
-type CreateSchedule = z.infer<typeof createScheduleSchema>;
 
 function validate(input: CreateSchedule): void {
   if (input.type === 'INSTALLMENT') {
@@ -61,7 +26,7 @@ function validate(input: CreateSchedule): void {
 export function scheduleRoutes(db: Database, workspaceId: string): Hono {
   const app = new Hono();
 
-  app.post('/schedules', zValidator('json', createScheduleSchema), async (c) => {
+  app.post('/schedules', zValidator('json', requests.createSchedule), async (c) => {
     const input = c.req.valid('json');
     validate(input);
 
@@ -72,7 +37,7 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
       .where('idempotency_key', '=', input.idempotencyKey)
       .executeTakeFirst();
     if (existing) {
-      return c.json({ scheduleId: existing.id, created: false, occurrences: await occurrenceIds(db, existing.id) }, 200);
+      return c.json({ scheduleId: existing.id, created: false, occurrences: await occurrenceIds(db, existing.id) } satisfies Body<typeof responses.scheduleCreated>, 200);
     }
 
     const scheduleId = uuidv7();
@@ -128,7 +93,7 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
           .execute();
       }
     });
-    return c.json({ scheduleId, created: true, occurrences: await occurrenceIds(db, scheduleId) }, 201);
+    return c.json({ scheduleId, created: true, occurrences: await occurrenceIds(db, scheduleId) } satisfies Body<typeof responses.scheduleCreated>, 201);
   });
 
   app.get('/schedules', async (c) => {
@@ -163,7 +128,7 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
         pending_atoms: money(pending.reduce((sum, o) => sum + o.expected_amount_atoms, 0n)),
         next_due_on: pending[0]?.due_on ?? null,
       };
-    }));
+    }) satisfies Body<typeof responses.scheduleSummary>[]);
   });
 
   return app;

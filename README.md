@@ -1,6 +1,6 @@
 # Monedero
 
-Personal finance app migrating from spreadsheet workbooks to a ledger-based API: a TypeScript API (`apps/api`, Bun locally and Node on AWS Lambda) over PostgreSQL, and a terminal client (`apps/cli`).
+Personal finance app migrating from spreadsheet workbooks to a ledger-based API: a TypeScript API (`apps/api`, Bun locally and Node on AWS Lambda) over PostgreSQL, a terminal client (`apps/cli`), and the HTTP contract they share (`packages/contract`, zod schemas).
 
 ## Documents
 

@@ -1,5 +1,6 @@
-import { api, ApiError, type Category, type LedgerAccount, type Party } from '../api.ts';
-import type { ImportPlan, LedgerRef, PlanTransaction } from './plan.ts';
+import { api, ApiError } from '../api.ts';
+import type { CreateScheduleInput, PostTransactionInput } from '@monedero/contract';
+import type { ImportPlan, LedgerRef, PlanSchedule, PlanTransaction } from './plan.ts';
 
 export interface ImportProgress {
   stage: string;
@@ -51,6 +52,36 @@ async function inParallel<T>(items: T[], work: (item: T) => Promise<void>, onDon
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
 }
 
+/** A planned schedule as the API's request: amounts become strings of atoms. */
+function scheduleRequest(schedule: PlanSchedule, accountId: string, partyId: (name: string) => string): CreateScheduleInput {
+  const { installment, recurring } = schedule;
+  return {
+    type: schedule.type,
+    idempotencyKey: schedule.key,
+    accountId,
+    concept: schedule.concept,
+    status: schedule.status,
+    startsOn: schedule.startsOn,
+    ...(schedule.endsOn ? { endsOn: schedule.endsOn } : {}),
+    ...(installment ? {
+      installment: { totalAtoms: String(installment.totalAtoms), installmentCount: installment.installmentCount, roundingMode: 'LAST_ABSORBS' },
+    } : {}),
+    ...(recurring ? {
+      recurring: {
+        direction: 'OUTFLOW',
+        cadence: 'MONTHLY',
+        expectedAtoms: String(recurring.expectedAtoms),
+        autoPay: recurring.autoPay,
+        ...(recurring.expectedDay ? { expectedDay: recurring.expectedDay } : {}),
+        ...(recurring.sharedWithParty ? { sharedWithPartyId: partyId(recurring.sharedWithParty) } : {}),
+        ...(recurring.shareNumerator ? { shareNumerator: recurring.shareNumerator } : {}),
+        ...(recurring.shareDenominator ? { shareDenominator: recurring.shareDenominator } : {}),
+      },
+    } : {}),
+    occurrences: schedule.occurrences.map((o) => ({ sequenceNo: o.sequenceNo, dueOn: o.dueOn, expectedAtoms: String(o.expectedAtoms), state: o.state })),
+  };
+}
+
 /** Sends the plan to the API. Every step is idempotent, so an import can be repeated. */
 export async function executePlan(plan: ImportPlan, onProgress: (progress: ImportProgress) => void): Promise<ImportResult> {
   const result: ImportResult = {
@@ -60,11 +91,7 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
   };
   const count = (kind: keyof ImportResult['created'], created: boolean) => { result[created ? 'created' : 'existing'][kind]++; };
 
-  const [ledgerAccounts, categories, parties] = await Promise.all([
-    api.get<LedgerAccount[]>('/ledger-accounts'),
-    api.get<Category[]>('/categories'),
-    api.get<Party[]>('/parties'),
-  ]);
+  const [ledgerAccounts, categories, parties] = await Promise.all([api.ledgerAccounts(), api.categories(), api.parties()]);
   const codeToId = new Map(ledgerAccounts.map((a) => [a.code, a.id]));
   const categoryToId = new Map(categories.map((c) => [c.code, c.id]));
   const partyToId = new Map(parties.map((p) => [p.display_name, p.id]));
@@ -81,10 +108,10 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
   const cards = new Map<string, { financialAccountId: string; ledgerAccountId: string }>();
   for (const [i, card] of plan.cards.entries()) {
     onProgress({ stage: 'Tarjetas', done: i, total: plan.cards.length });
-    const response = await api.post<{ financialAccountId: string; ledgerAccountId: string; created: boolean }>('/accounts', {
+    const response = await api.createCard({
       name: card.name,
       type: 'CREDIT_CARD',
-      creditLimitAtoms: card.limitAtoms,
+      creditLimitAtoms: String(card.limitAtoms),
       closingDay: card.closingDay,
       paymentWindowDays: card.paymentWindowDays,
       aliases: card.aliases.map((alias) => ({ alias, sourceSystem: 'WORKBOOK' })),
@@ -97,7 +124,7 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
   const cycles = new Map<string, string>();
   let done = 0;
   await inParallel(plan.cycles, async (cycle) => {
-    const response = await api.post<{ cycleId: string; created: boolean }>('/card-cycles', {
+    const response = await api.createCycle({
       accountId: lookup(cards, cycle.card, 'card').financialAccountId,
       startsOn: cycle.startsOn,
       closesOn: cycle.closesOn,
@@ -111,24 +138,8 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
   const occurrences = new Map<string, string>(); // `${scheduleKey}|${sequenceNo}` → occurrence id
   done = 0;
   await inParallel(plan.schedules, async (schedule) => {
-    const { sharedWithParty, ...recurring } = schedule.recurring ?? {};
-    const response = await api.post<{ created: boolean; occurrences: { id: string; sequenceNo: number }[] }>('/schedules', {
-      type: schedule.type,
-      idempotencyKey: schedule.key,
-      accountId: lookup(cards, schedule.card, 'card').financialAccountId,
-      concept: schedule.concept,
-      status: schedule.status,
-      startsOn: schedule.startsOn,
-      ...(schedule.endsOn ? { endsOn: schedule.endsOn } : {}),
-      ...(schedule.installment ? { installment: { ...schedule.installment, roundingMode: 'LAST_ABSORBS' } } : {}),
-      ...(schedule.recurring ? {
-        recurring: {
-          direction: 'OUTFLOW', cadence: 'MONTHLY', ...recurring,
-          ...(sharedWithParty ? { sharedWithPartyId: lookup(partyToId, sharedWithParty, 'party') } : {}),
-        },
-      } : {}),
-      occurrences: schedule.occurrences,
-    });
+    const response = await api.createSchedule(scheduleRequest(schedule, lookup(cards, schedule.card, 'card').financialAccountId,
+      (name) => lookup(partyToId, name, 'party')));
     for (const occurrence of response.occurrences) occurrences.set(`${schedule.key}|${occurrence.sequenceNo}`, occurrence.id);
     count('schedules', response.created);
   }, () => onProgress({ stage: 'MSI y cargos fijos', done: ++done, total: plan.schedules.length }));
@@ -136,14 +147,14 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
   // Transactions
   const ledgerId = (ref: LedgerRef) =>
     ('card' in ref ? lookup(cards, ref.card, 'card').ledgerAccountId : lookup(codeToId, ref.code, 'ledger account'));
-  const toRequest = (tx: PlanTransaction) => ({
+  const toRequest = (tx: PlanTransaction): PostTransactionInput => ({
     type: tx.type,
     effectiveDate: tx.effectiveDate,
     description: tx.description,
     idempotencyKey: tx.key,
     entries: tx.lines.map((line) => ({
       ledgerAccountId: ledgerId(line.account),
-      amountAtoms: line.amountAtoms,
+      amountAtoms: String(line.amountAtoms),
       ...(line.category ? { categoryId: lookup(categoryToId, line.category, 'category') } : {}),
       ...(line.cycle ? { cardCycleId: lookup(cycles, `${line.cycle.card}|${line.cycle.closesOn}`, 'card cycle') } : {}),
     })),
@@ -153,7 +164,7 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
   done = 0;
   await inParallel(plan.transactions, async (tx) => {
     try {
-      const response = await api.post<{ created: boolean }>('/transactions', toRequest(tx));
+      const response = await api.postTransaction(toRequest(tx));
       count('transactions', response.created);
     } catch (error) {
       result.failures.push({ key: tx.key, message: error instanceof ApiError || error instanceof Error ? error.message : String(error) });

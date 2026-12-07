@@ -1,16 +1,9 @@
-import { z } from 'zod';
+import type { z } from 'zod';
 
-// Money travels as strings of integer atoms (1 MXN = 10,000 atoms): JSON numbers
-// cannot hold every 64-bit integer, and JSON.stringify rejects bigint.
-export const atoms = z
-  .string()
-  .regex(/^-?\d+$/, 'Must be an integer number of atoms, as a string')
-  .transform((value) => BigInt(value));
+/** What a route returns for a response schema of @monedero/contract: use with `satisfies`. */
+export type Body<S extends z.ZodType> = z.input<S>;
 
-export const positiveAtoms = atoms.refine((value) => value > 0n, 'Must be positive');
-
-export const isoDate = z.iso.date();
-
+/** Atoms as the contract sends them: a string. */
 export const money = (value: bigint | null | undefined): string => (value ?? 0n).toString();
 
 export function slug(name: string): string {

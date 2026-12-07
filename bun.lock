@@ -10,6 +10,7 @@
       "dependencies": {
         "@hono/node-server": "^2.1.8",
         "@hono/zod-validator": "^0.9.1",
+        "@monedero/contract": "workspace:*",
         "hono": "^4.13.19",
         "kysely": "^0.29.9",
         "pg": "^8.23.1",
@@ -29,6 +30,7 @@
         "monedero": "./bin/monedero",
       },
       "dependencies": {
+        "@monedero/contract": "workspace:*",
         "exceljs": "^4.4.0",
         "ink": "^8.0.0",
         "react": "^19.3.1",
@@ -38,6 +40,15 @@
         "@types/node": "26",
         "@types/react": "^19.3.0",
         "ink-testing-library": "^4.0.0",
+        "typescript": "^7.0.2",
+      },
+    },
+    "packages/contract": {
+      "name": "@monedero/contract",
+      "dependencies": {
+        "zod": "^4.6.7",
+      },
+      "devDependencies": {
         "typescript": "^7.0.2",
       },
     },
@@ -60,6 +71,8 @@
     "@monedero/api": ["@monedero/api@workspace:apps/api"],
 
     "@monedero/cli": ["@monedero/cli@workspace:apps/cli"],
+
+    "@monedero/contract": ["@monedero/contract@workspace:packages/contract"],
 
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 

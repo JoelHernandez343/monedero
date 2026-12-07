@@ -1,26 +1,10 @@
 import { zValidator } from '@hono/zod-validator';
+import { requests, type responses } from '@monedero/contract';
 import { Hono } from 'hono';
 import { sql } from 'kysely';
-import { z } from 'zod';
 import type { Database } from '../db/client.ts';
-import { isoDate, money, positiveAtoms, slug } from '../http.ts';
+import { type Body, money, slug } from '../http.ts';
 import { uuidv7 } from '../ids.ts';
-
-const createCardSchema = z.object({
-  name: z.string().min(1),
-  type: z.literal('CREDIT_CARD'),
-  creditLimitAtoms: positiveAtoms.optional(),
-  closingDay: z.number().int().min(1).max(31).optional(),
-  paymentWindowDays: z.number().int().min(0).optional(),
-  aliases: z.array(z.object({ alias: z.string().min(1), sourceSystem: z.string().min(1) })).default([]),
-});
-
-const createCycleSchema = z.object({
-  accountId: z.uuid(),
-  startsOn: isoDate,
-  closesOn: isoDate,
-  dueOn: isoDate,
-});
 
 /** Accounts, ledger accounts, categories, and card cycles. */
 export function catalogRoutes(db: Database, workspaceId: string): Hono {
@@ -33,7 +17,7 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
       .where('workspace_id', '=', workspaceId)
       .orderBy('code')
       .execute();
-    return c.json(rows);
+    return c.json(rows satisfies Body<typeof responses.ledgerAccount>[]);
   });
 
   app.get('/parties', async (c) => {
@@ -43,7 +27,7 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
       .where('workspace_id', '=', workspaceId)
       .orderBy('display_name')
       .execute();
-    return c.json(rows);
+    return c.json(rows satisfies Body<typeof responses.party>[]);
   });
 
   app.get('/categories', async (c) => {
@@ -53,7 +37,7 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
       .where('workspace_id', '=', workspaceId)
       .orderBy('code')
       .execute();
-    return c.json(rows);
+    return c.json(rows satisfies Body<typeof responses.category>[]);
   });
 
   app.get('/accounts', async (c) => {
@@ -69,14 +53,14 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
       .orderBy('f.stable_name')
       .orderBy('l.code')
       .execute();
-    return c.json(accounts.map((row) => ({ ...row, credit_limit_atoms: row.credit_limit_atoms?.toString() ?? null })));
+    return c.json(accounts.map((row) => ({ ...row, credit_limit_atoms: row.credit_limit_atoms?.toString() ?? null })) satisfies Body<typeof responses.account>[]);
   });
 
   // Creates a credit card and its liability ledger account. Idempotent by name.
-  app.post('/accounts', zValidator('json', createCardSchema), async (c) => {
+  app.post('/accounts', zValidator('json', requests.createCard), async (c) => {
     const input = c.req.valid('json');
     const existing = await findCard(db, workspaceId, input.name);
-    if (existing) return c.json({ ...existing, created: false }, 200);
+    if (existing) return c.json({ ...existing, created: false } satisfies Body<typeof responses.cardCreated>, 200);
 
     const owner = await db
       .selectFrom('party')
@@ -117,11 +101,11 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
           .execute();
       }
     });
-    return c.json({ financialAccountId, ledgerAccountId, created: true }, 201);
+    return c.json({ financialAccountId, ledgerAccountId, created: true } satisfies Body<typeof responses.cardCreated>, 201);
   });
 
   // Creates a card cycle. Idempotent by card and closing date.
-  app.post('/card-cycles', zValidator('json', createCycleSchema), async (c) => {
+  app.post('/card-cycles', zValidator('json', requests.createCycle), async (c) => {
     const input = c.req.valid('json');
     const inserted = await db
       .insertInto('card_cycle')
@@ -137,7 +121,7 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
       .onConflict((oc) => oc.columns(['account_id', 'closes_on']).doNothing())
       .returning('id')
       .executeTakeFirst();
-    if (inserted) return c.json({ cycleId: inserted.id, created: true }, 201);
+    if (inserted) return c.json({ cycleId: inserted.id, created: true } satisfies Body<typeof responses.cycleCreated>, 201);
 
     const existing = await db
       .selectFrom('card_cycle')
@@ -146,7 +130,7 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
       .where('account_id', '=', input.accountId)
       .where('closes_on', '=', input.closesOn)
       .executeTakeFirstOrThrow();
-    return c.json({ cycleId: existing.id, created: false }, 200);
+    return c.json({ cycleId: existing.id, created: false } satisfies Body<typeof responses.cycleCreated>, 200);
   });
 
   // Use case 1: what is pending on each billing cycle of a card.
@@ -169,7 +153,7 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
       .orderBy('c.closes_on')
       .execute();
     // Purchases are credits (negative) and payments debits (positive) on the card.
-    return c.json(rows.map(({ net_atoms, ...cycle }) => ({ ...cycle, pending_atoms: money(-net_atoms) })));
+    return c.json(rows.map(({ net_atoms, ...cycle }) => ({ ...cycle, pending_atoms: money(-net_atoms) })) satisfies Body<typeof responses.cardCycle>[]);
   });
 
   return app;

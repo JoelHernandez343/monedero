@@ -1,4 +1,16 @@
-// Thin HTTP client for the Monedero API. The CLI never touches the database.
+// Typed HTTP client for the Monedero API: one function per endpoint. Request
+// bodies are the contract's inputs (amounts as strings of atoms) and every
+// response is parsed with the contract's schema, so a change in the API shows
+// up here as a type error or a clear message, never as a silently wrong value.
+// The CLI never touches the database.
+import {
+  type CreateCardInput, type CreateCycleInput, type CreateScheduleInput, type PostTransactionInput, responses,
+} from '@monedero/contract';
+
+export type {
+  Account, Balance, CardCycle, CashReportRow, Category, DebtReportRow, Envelope, LedgerAccount, Party, ScheduleSummary,
+  Spending, TransactionSummary,
+} from '@monedero/contract';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -13,59 +25,50 @@ export class ApiError extends Error {
 
 export const apiUrl = () => process.env.MONEDERO_API_URL ?? `http://localhost:${process.env.PORT ?? 3000}`;
 
-// bigint has no JSON form: send it as a string of atoms, the API's money format.
-const toJson = (body: unknown) => JSON.stringify(body, (_key, value) => (typeof value === 'bigint' ? value.toString() : value));
+interface Schema<T> { safeParse(value: unknown): { success: true; data: T } | { success: false; error: { message: string } } }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(`${apiUrl()}${path}`, {
-      method,
-      headers: body === undefined ? {} : { 'content-type': 'application/json' },
-      body: body === undefined ? null : toJson(body),
-    });
-  } catch {
+async function call<T>(method: 'GET' | 'POST', path: string, schema: Schema<T>, body?: unknown): Promise<T> {
+  const response = await fetch(`${apiUrl()}${path}`, {
+    method,
+    headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    body: body === undefined ? null : JSON.stringify(body),
+  }).catch(() => {
     throw new ApiError(0, null, `Cannot reach the API at ${apiUrl()}. Start it with: mise run dev`);
-  }
+  });
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    const detail = payload && typeof payload === 'object' && 'message' in payload ? String(payload.message) : JSON.stringify(payload);
+    const error = responses.apiError.safeParse(payload);
+    const detail = error.success ? error.data.message ?? error.data.error : JSON.stringify(payload);
     throw new ApiError(response.status, payload, `${method} ${path} → ${response.status}: ${detail}`);
   }
-  return payload as T;
+  const parsed = schema.safeParse(payload);
+  if (!parsed.success) {
+    throw new ApiError(response.status, payload, `${method} ${path} answered something the contract does not allow: ${parsed.error.message}`);
+  }
+  return parsed.data;
 }
 
-export const api = {
-  get: <T>(path: string) => call<T>('GET', path),
-  post: <T>(path: string, body: unknown) => call<T>('POST', path, body),
+const query = (params: Record<string, string | number | undefined>) => {
+  const entries = Object.entries(params).flatMap(([key, value]): [string, string][] => (value === undefined ? [] : [[key, String(value)]]));
+  return entries.length === 0 ? '' : `?${new URLSearchParams(entries)}`;
 };
 
-// --- Response shapes (money fields are strings of atoms) -------------------------
+export const api = {
+  ledgerAccounts: () => call('GET', '/ledger-accounts', responses.ledgerAccount.array()),
+  parties: () => call('GET', '/parties', responses.party.array()),
+  categories: () => call('GET', '/categories', responses.category.array()),
+  accounts: () => call('GET', '/accounts', responses.account.array()),
+  cardCycles: (accountId: string) => call('GET', `/cards/${accountId}/cycles`, responses.cardCycle.array()),
+  transactions: (params: { limit?: number; from?: string; to?: string } = {}) =>
+    call('GET', `/transactions${query(params)}`, responses.transactionSummary.array()),
+  schedules: () => call('GET', '/schedules', responses.scheduleSummary.array()),
+  balances: (asOf?: string) => call('GET', `/balances${query({ asOf })}`, responses.balance.array()),
+  spending: (month: string) => call('GET', `/spending${query({ month })}`, responses.spending.array()),
+  cashReport: () => call('GET', '/reports/cash', responses.cashReportRow.array()),
+  debtReport: () => call('GET', '/reports/debt', responses.debtReportRow.array()),
 
-export interface LedgerAccount { id: string; code: string; account_class: string; role: string; financial_account_id: string | null }
-export interface Category { id: string; parent_id: string | null; code: string; display_name: string }
-export interface Party { id: string; kind: string; display_name: string }
-export interface Account {
-  id: string; stable_name: string; account_type: string; credit_limit_atoms: string | null; closing_day: number | null;
-  payment_window_days: number | null;
-  ledger_account_id: string | null; ledger_account_code: string | null; role: string | null;
-}
-export interface Balance { id: string; code: string; display_name: string | null; account_class: string; role: string; balance_atoms: string }
-export interface DebtReportRow {
-  id: string; account: string; starts_on: string; closes_on: string; due_on: string;
-  monthly_spending: string; transport: string; food: string; deferred: string; fixed: string; external: string;
-  subtotal: string; prepaid: string; subtotal_debt: string; payments: string; pending: string;
-}
-export interface Schedule {
-  id: string; schedule_type: string; concept: string; status: string; account: string; starts_on: string;
-  total_amount_atoms: string | null; expected_amount_atoms: string | null; cadence: string | null;
-  fulfilled: number; pending: number; pending_atoms: string; next_due_on: string | null;
-}
-export interface TransactionSummary { id: string; transaction_type: string; effective_date: string; description: string; amount_atoms: string }
-export interface Spending { category_id: string | null; code: string | null; display_name: string | null; spent_atoms: string }
-export interface Envelope { code: string; name: string | null; balance: string }
-export interface CashReportRow {
-  date: string; income: string; adjustments: string; card_payments: string;
-  available: string; envelopes: Envelope[]; total: string;
-}
-export interface Cycle { id: string; starts_on: string; closes_on: string; due_on: string; pending_atoms: string }
+  createCard: (body: CreateCardInput) => call('POST', '/accounts', responses.cardCreated, body),
+  createCycle: (body: CreateCycleInput) => call('POST', '/card-cycles', responses.cycleCreated, body),
+  createSchedule: (body: CreateScheduleInput) => call('POST', '/schedules', responses.scheduleCreated, body),
+  postTransaction: (body: PostTransactionInput) => call('POST', '/transactions', responses.transactionPosted, body),
+};

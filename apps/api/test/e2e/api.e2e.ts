@@ -4,6 +4,7 @@ import { serve, type ServerType } from '@hono/node-server';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { after, before, describe, test } from 'node:test';
+import { responses } from '@monedero/contract';
 import { appFromEnv } from '../../src/runtime.ts';
 
 const ACCOUNT = {
@@ -192,6 +193,37 @@ describe('accounts, cycles, and schedules', () => {
 
     const debt = await request('GET', '/reports/debt?from=2026-12-05&to=2026-12-05');
     assert.equal(debt.body[0].deferred, mxn(1_000)); // the MSI category is tagged INSTALLMENT
+  });
+});
+
+describe('contract', () => {
+  // Every read endpoint answers with the shape @monedero/contract promises its clients.
+  const endpoints = [
+    ['/ledger-accounts', responses.ledgerAccount],
+    ['/parties', responses.party],
+    ['/categories', responses.category],
+    ['/accounts', responses.account],
+    [`/cards/${CARD_ACCOUNT}/cycles`, responses.cardCycle],
+    ['/transactions?limit=5', responses.transactionSummary],
+    ['/schedules', responses.scheduleSummary],
+    ['/balances', responses.balance],
+    ['/spending?month=2026-11', responses.spending],
+    ['/reports/cash', responses.cashReportRow],
+    ['/reports/debt', responses.debtReportRow],
+  ] as const;
+
+  for (const [path, schema] of endpoints) {
+    test(`GET ${path}`, async () => {
+      const { status, body } = await request('GET', path);
+      assert.equal(status, 200);
+      assert.ok(body.length > 0, 'the November story should leave data to check');
+      schema.array().parse(body);
+    });
+  }
+
+  test('GET /transactions/:id', async () => {
+    const [latest] = (await request('GET', '/transactions?limit=1')).body;
+    responses.transactionDetail.parse((await request('GET', `/transactions/${latest.id}`)).body);
   });
 });
 

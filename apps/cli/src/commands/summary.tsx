@@ -27,8 +27,8 @@ const envelopesDiffer = (f: FortnightComparison) => f.envelopes.some((e) => diff
 async function compare(dir: string, until: string) {
   const [workbook, debt, cash] = await Promise.all([
     readBalanceWorkbook(balanceWorkbookPath(dir)),
-    api.get<DebtReportRow[]>('/reports/debt'),
-    api.get<CashReportRow[]>('/reports/cash'),
+    api.debtReport(),
+    api.cashReport(),
   ]);
   const apiCycles = new Map(debt.map((row) => [`${row.account}|${row.closes_on}`, row]));
 
@@ -153,6 +153,6 @@ export async function runSummary(options: { workbooks: string | undefined; all: 
     console.log(renderToString(<ComparisonReport cycles={cycles} fortnights={fortnights} all={options.all} />));
     return;
   }
-  const [debt, balances] = await Promise.all([api.get<DebtReportRow[]>('/reports/debt'), api.get<Balance[]>('/balances')]);
+  const [debt, balances] = await Promise.all([api.debtReport(), api.balances()]);
   console.log(renderToString(<ApiReport debt={debt} balances={balances} />));
 }

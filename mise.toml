@@ -56,8 +56,8 @@ description = "Unit tests (Bun): API and CLI"
 run = ["bun test --cwd apps/api", "bun test --cwd apps/cli"]
 
 [tasks.typecheck]
-description = "Type-check the API (Node types only), the CLI, and their tests"
-run = ["bun run --cwd apps/api typecheck", "bun run --cwd apps/cli typecheck"]
+description = "Type-check the shared contract, the API (Node types only), the CLI, and their tests"
+run = ["bun run --cwd packages/contract typecheck", "bun run --cwd apps/api typecheck", "bun run --cwd apps/cli typecheck"]
 
 [tasks.check]
 description = "Fast checks without a database: portability, types, and unit tests"

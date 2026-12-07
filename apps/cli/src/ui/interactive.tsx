@@ -1,10 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Box, Text, render, useApp, useInput } from 'ink';
-import {
-  api, apiUrl, type Account, type Balance, type Category, type Cycle, type DebtReportRow, type Schedule,
-  type Spending, type TransactionSummary,
-} from '../api.ts';
+import { api, apiUrl, type Account } from '../api.ts';
 import { addDays, addMonths, today } from '../dates.ts';
 import { formatAtoms, parseAmountToAtoms } from '../money.ts';
 import { Table } from './table.tsx';
@@ -59,7 +56,7 @@ function Menu({ index }: { index: number }) {
 }
 
 function Balances() {
-  const { data, error } = useApi(() => api.get<Balance[]>('/balances'), []);
+  const { data, error } = useApi(() => api.balances(), []);
   const rows = (data ?? []).filter((b) => b.balance_atoms !== '0' && !b.code.startsWith('income') && !b.code.startsWith('expense') && !b.code.startsWith('equity'));
   return (
     <Loading error={error}>
@@ -76,8 +73,8 @@ function Balances() {
 }
 
 function Cards({ index }: { index: number }) {
-  const accounts = useApi(() => api.get<Account[]>('/accounts'), []);
-  const debt = useApi(() => api.get<DebtReportRow[]>('/reports/debt'), []);
+  const accounts = useApi(() => api.accounts(), []);
+  const debt = useApi(() => api.debtReport(), []);
   const cards = (accounts.data ?? []).filter((a) => a.account_type === 'CREDIT_CARD');
   const card = cards[Math.min(index, cards.length - 1)];
   const cycles = (debt.data ?? []).filter((row) => row.account === card?.stable_name).slice(-12);
@@ -109,7 +106,7 @@ function Cards({ index }: { index: number }) {
 }
 
 function SpendingView({ month }: { month: string }) {
-  const { data, error } = useApi(() => api.get<Spending[]>(`/spending?month=${month}`), [month]);
+  const { data, error } = useApi(() => api.spending(month), [month]);
   const total = (data ?? []).reduce((sum, row) => sum + BigInt(row.spent_atoms), 0n);
   return (
     <Loading error={error}>
@@ -128,7 +125,7 @@ function SpendingView({ month }: { month: string }) {
 }
 
 function Schedules() {
-  const { data, error } = useApi(() => api.get<Schedule[]>('/schedules'), []);
+  const { data, error } = useApi(() => api.schedules(), []);
   const msi = (data ?? []).filter((s) => s.schedule_type === 'INSTALLMENT' && s.pending > 0);
   const fixed = (data ?? []).filter((s) => s.schedule_type === 'RECURRING' && s.status === 'ACTIVE');
   return (
@@ -154,7 +151,7 @@ function Schedules() {
 }
 
 function Transactions() {
-  const { data, error } = useApi(() => api.get<TransactionSummary[]>('/transactions?limit=20'), []);
+  const { data, error } = useApi(() => api.transactions({ limit: 20 }), []);
   return (
     <Loading error={error}>
       {data && (
@@ -179,13 +176,13 @@ interface Option { id: string; label: string; account?: Account }
 
 /** The card cycle that contains `date`, creating it from the card's closing day if needed. */
 async function cycleFor(card: Account, date: string): Promise<string> {
-  const cycles = await api.get<Cycle[]>(`/cards/${card.id}/cycles`);
+  const cycles = await api.cardCycles(card.id);
   const existing = cycles.find((c) => c.starts_on <= date && date <= c.closes_on);
   if (existing) return existing.id;
   if (!card.closing_day) throw new Error(`${card.stable_name} no tiene día de corte`);
   let closesOn = `${date.slice(0, 8)}${String(card.closing_day).padStart(2, '0')}`;
   if (closesOn < date) closesOn = addMonths(closesOn, 1);
-  const created = await api.post<{ cycleId: string }>('/card-cycles', {
+  const created = await api.createCycle({
     accountId: card.id,
     startsOn: addDays(addMonths(closesOn, -1), 1),
     closesOn,
@@ -195,8 +192,8 @@ async function cycleFor(card: Account, date: string): Promise<string> {
 }
 
 function ExpenseForm({ onDone }: { onDone: (message: string) => void }) {
-  const accounts = useApi(() => api.get<Account[]>('/accounts'), []);
-  const categories = useApi(() => api.get<Category[]>('/categories'), []);
+  const accounts = useApi(() => api.accounts(), []);
+  const categories = useApi(() => api.categories(), []);
   const [values, setValues] = useState({ description: '', amount: '', date: today() });
   const [accountIndex, setAccountIndex] = useState(0);
   const [categoryIndex, setCategoryIndex] = useState(0);
@@ -224,14 +221,14 @@ function ExpenseForm({ onDone }: { onDone: (message: string) => void }) {
     try {
       const isCard = account.account?.account_type === 'CREDIT_CARD';
       const cardCycleId = isCard ? await cycleFor(account.account!, values.date) : undefined;
-      await api.post('/transactions', {
+      await api.postTransaction({
         type: isCard ? 'PURCHASE' : 'CASH_EXPENSE',
         effectiveDate: values.date,
         description: values.description.trim(),
         idempotencyKey,
         entries: [
-          { ledgerAccountId: await expenseAccountId(), amountAtoms, categoryId: category.id },
-          { ledgerAccountId: account.id, amountAtoms: -amountAtoms, ...(cardCycleId ? { cardCycleId } : {}) },
+          { ledgerAccountId: await expenseAccountId(), amountAtoms: String(amountAtoms), categoryId: category.id },
+          { ledgerAccountId: account.id, amountAtoms: String(-amountAtoms), ...(cardCycleId ? { cardCycleId } : {}) },
         ],
       });
       onDone(`Registrado: ${values.description.trim()} por ${formatAtoms(amountAtoms)} en ${account.label}`);
@@ -300,13 +297,14 @@ function ExpenseForm({ onDone }: { onDone: (message: string) => void }) {
 // found id is cached: a failed lookup is retried on the next save.
 let expenseAccount: Promise<string> | undefined;
 function expenseAccountId(): Promise<string> {
-  expenseAccount ??= api.get<{ id: string; code: string }[]>('/ledger-accounts').then((rows) => {
+  const lookup = expenseAccount ?? api.ledgerAccounts().then((rows) => {
     const account = rows.find((r) => r.code === 'expense:general');
     if (!account) throw new Error('The API has no expense:general ledger account (see db/seed.sql)');
     return account.id;
   });
-  expenseAccount.catch(() => { expenseAccount = undefined; });
-  return expenseAccount;
+  expenseAccount = lookup;
+  lookup.catch(() => { if (expenseAccount === lookup) expenseAccount = undefined; });
+  return lookup;
 }
 
 // --- App -----------------------------------------------------------------------------

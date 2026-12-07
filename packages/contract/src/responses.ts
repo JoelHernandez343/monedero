@@ -1,0 +1,169 @@
+import { z } from 'zod';
+import { atomsText, id, isoDate } from './primitives.ts';
+
+// Response bodies. The API types what it returns with z.input; clients parse with
+// the schema, so a change on one side fails the other side's typecheck or tests.
+// Columns that the database constrains to a list of values (types, statuses) are
+// plain strings here: requests validate them, responses only pass them along.
+
+const nullable = <T extends z.ZodType>(schema: T) => schema.nullable();
+
+export const ledgerAccount = z.object({
+  id,
+  code: z.string(),
+  display_name: nullable(z.string()),
+  account_class: z.string(),
+  role: z.string(),
+  normal_balance: z.string(),
+  allows_direct_posting: z.boolean(),
+  financial_account_id: nullable(id),
+});
+
+export const party = z.object({ id, kind: z.string(), display_name: z.string() });
+
+export const category = z.object({ id, parent_id: nullable(id), code: z.string(), display_name: z.string() });
+
+export const account = z.object({
+  id,
+  stable_name: z.string(),
+  account_type: z.string(),
+  status: z.string(),
+  credit_limit_atoms: nullable(atomsText),
+  closing_day: nullable(z.number().int()),
+  payment_window_days: nullable(z.number().int()),
+  ledger_account_id: nullable(id),
+  ledger_account_code: nullable(z.string()),
+  role: nullable(z.string()),
+});
+
+export const cardCreated = z.object({ financialAccountId: id, ledgerAccountId: id, created: z.boolean() });
+export const cycleCreated = z.object({ cycleId: id, created: z.boolean() });
+export const cardCycle = z.object({ id, starts_on: isoDate, closes_on: isoDate, due_on: isoDate, pending_atoms: atomsText });
+
+export const transactionPosted = z.object({ transactionId: id, created: z.boolean() });
+
+export const transactionSummary = z.object({
+  id,
+  transaction_type: z.string(),
+  effective_date: isoDate,
+  description: z.string(),
+  idempotency_key: z.string(),
+  amount_atoms: atomsText,
+});
+
+export const transactionDetail = z.object({
+  id,
+  workspace_id: id,
+  transaction_type: z.string(),
+  status: z.string(),
+  reality: z.string(),
+  scenario_id: nullable(id),
+  occurred_at: z.string(),
+  effective_date: isoDate,
+  description: z.string(),
+  merchant_party_id: nullable(id),
+  note: nullable(z.string()),
+  reversal_of_id: nullable(id),
+  idempotency_key: z.string(),
+  created_at: z.string(),
+  posted_at: nullable(z.string()),
+  created_by: nullable(z.string()),
+  entries: z.array(z.object({
+    line_no: z.number().int(),
+    ledger_account_id: id,
+    ledger_account_code: z.string(),
+    category_id: nullable(id),
+    card_cycle_id: nullable(id),
+    amount_atoms: atomsText,
+    memo: nullable(z.string()),
+    external_ref: nullable(z.string()),
+  })),
+});
+
+export const scheduleCreated = z.object({
+  scheduleId: id,
+  created: z.boolean(),
+  occurrences: z.array(z.object({ id, sequenceNo: z.number().int(), state: z.string() })),
+});
+
+export const scheduleSummary = z.object({
+  id,
+  schedule_type: z.string(),
+  concept: z.string(),
+  status: z.string(),
+  starts_on: isoDate,
+  ends_on: nullable(isoDate),
+  account: z.string(),
+  total_amount_atoms: nullable(atomsText),
+  installment_count: nullable(z.number().int()),
+  direction: nullable(z.string()),
+  expected_amount_atoms: nullable(atomsText),
+  cadence: nullable(z.string()),
+  fulfilled: z.number().int(),
+  pending: z.number().int(),
+  pending_atoms: atomsText,
+  next_due_on: nullable(isoDate),
+});
+
+export const balance = z.object({
+  id,
+  code: z.string(),
+  display_name: nullable(z.string()),
+  account_class: z.string(),
+  role: z.string(),
+  balance_atoms: atomsText,
+});
+
+export const spending = z.object({
+  category_id: nullable(id),
+  code: nullable(z.string()),
+  display_name: nullable(z.string()),
+  spent_atoms: atomsText,
+});
+
+export const envelope = z.object({ code: z.string(), name: nullable(z.string()), balance: atomsText });
+
+export const cashReportRow = z.object({
+  date: isoDate,
+  income: atomsText,
+  adjustments: atomsText,
+  card_payments: atomsText,
+  available: atomsText,
+  envelopes: z.array(envelope),
+  total: atomsText,
+});
+
+export const debtReportRow = z.object({
+  id,
+  account: z.string(),
+  starts_on: isoDate,
+  closes_on: isoDate,
+  due_on: isoDate,
+  monthly_spending: atomsText,
+  transport: atomsText,
+  food: atomsText,
+  deferred: atomsText,
+  fixed: atomsText,
+  external: atomsText,
+  subtotal: atomsText,
+  prepaid: atomsText,
+  subtotal_debt: atomsText,
+  payments: atomsText,
+  pending: atomsText,
+});
+
+export const apiError = z.object({ error: z.string(), message: z.string().optional() });
+
+export type LedgerAccount = z.infer<typeof ledgerAccount>;
+export type Party = z.infer<typeof party>;
+export type Category = z.infer<typeof category>;
+export type Account = z.infer<typeof account>;
+export type CardCycle = z.infer<typeof cardCycle>;
+export type TransactionSummary = z.infer<typeof transactionSummary>;
+export type TransactionDetail = z.infer<typeof transactionDetail>;
+export type ScheduleSummary = z.infer<typeof scheduleSummary>;
+export type Balance = z.infer<typeof balance>;
+export type Spending = z.infer<typeof spending>;
+export type Envelope = z.infer<typeof envelope>;
+export type CashReportRow = z.infer<typeof cashReportRow>;
+export type DebtReportRow = z.infer<typeof debtReportRow>;

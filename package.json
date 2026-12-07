@@ -2,5 +2,8 @@
   "name": "monedero",
   "private": true,
   "type": "module",
-  "workspaces": ["apps/*"]
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ]
 }

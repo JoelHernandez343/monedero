@@ -9,6 +9,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@monedero/contract": "workspace:*",
     "exceljs": "^4.4.0",
     "ink": "^8.0.0",
     "react": "^19.3.1"

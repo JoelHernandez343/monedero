@@ -1,49 +1,21 @@
 import { zValidator } from '@hono/zod-validator';
+import { requests, type responses } from '@monedero/contract';
 import { Hono } from 'hono';
 import { sql } from 'kysely';
-import { z } from 'zod';
 import type { Database } from '../db/client.ts';
-import { atoms, isoDate, money } from '../http.ts';
-import { TRANSACTION_TYPES, postTransaction } from '../ledger/post-transaction.ts';
-
-const entrySchema = z.object({
-  ledgerAccountId: z.uuid(),
-  amountAtoms: atoms.refine((value) => value !== 0n, 'Amount cannot be zero'),
-  categoryId: z.uuid().optional(),
-  cardCycleId: z.uuid().optional(),
-  memo: z.string().optional(),
-  externalRef: z.string().min(1).optional(),
-});
-
-const postTransactionSchema = z.object({
-  type: z.enum(TRANSACTION_TYPES),
-  effectiveDate: isoDate,
-  occurredAt: z.iso.datetime({ offset: true }).transform((value) => new Date(value)).optional(),
-  description: z.string().min(1),
-  merchantPartyId: z.uuid().optional(),
-  note: z.string().optional(),
-  idempotencyKey: z.string().min(1),
-  entries: z.array(entrySchema).min(2, 'A transaction needs at least two entries'),
-  fulfillsOccurrenceId: z.uuid().optional(),
-});
-
-const listSchema = z.object({
-  from: isoDate.optional(),
-  to: isoDate.optional(),
-  limit: z.coerce.number().int().min(1).max(10_000).default(50),
-  type: z.enum(TRANSACTION_TYPES).optional(),
-});
+import { type Body, money } from '../http.ts';
+import { postTransaction } from '../ledger/post-transaction.ts';
 
 export function transactionRoutes(db: Database, workspaceId: string): Hono {
   const app = new Hono();
 
-  app.post('/transactions', zValidator('json', postTransactionSchema), async (c) => {
+  app.post('/transactions', zValidator('json', requests.postTransaction), async (c) => {
     const result = await postTransaction(db, workspaceId, c.req.valid('json'));
-    return c.json(result, result.created ? 201 : 200);
+    return c.json(result satisfies Body<typeof responses.transactionPosted>, result.created ? 201 : 200);
   });
 
   // Newest first; `amount_atoms` is the sum of the debit lines (the size of the movement).
-  app.get('/transactions', zValidator('query', listSchema), async (c) => {
+  app.get('/transactions', zValidator('query', requests.listTransactions), async (c) => {
     const { from, to, limit, type } = c.req.valid('query');
     let query = db
       .selectFrom('financial_transaction as t')
@@ -61,7 +33,7 @@ export function transactionRoutes(db: Database, workspaceId: string): Hono {
     if (to) query = query.where('t.effective_date', '<=', to);
     if (type) query = query.where('t.transaction_type', '=', type);
     const rows = await query.execute();
-    return c.json(rows.map((row) => ({ ...row, amount_atoms: money(row.amount_atoms) })));
+    return c.json(rows.map((row) => ({ ...row, amount_atoms: money(row.amount_atoms) })) satisfies Body<typeof responses.transactionSummary>[]);
   });
 
   app.get('/transactions/:id', async (c) => {
@@ -87,8 +59,11 @@ export function transactionRoutes(db: Database, workspaceId: string): Hono {
 
     return c.json({
       ...header,
+      occurred_at: header.occurred_at.toISOString(),
+      created_at: header.created_at.toISOString(),
+      posted_at: header.posted_at?.toISOString() ?? null,
       entries: entries.map((entry) => ({ ...entry, amount_atoms: money(entry.amount_atoms) })),
-    });
+    } satisfies Body<typeof responses.transactionDetail>);
   });
 
   return app;

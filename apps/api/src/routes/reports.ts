@@ -1,9 +1,9 @@
 import { zValidator } from '@hono/zod-validator';
+import { requests, type responses } from '@monedero/contract';
 import { Hono } from 'hono';
 import { sql } from 'kysely';
-import { z } from 'zod';
 import type { Database } from '../db/client.ts';
-import { isoDate, money } from '../http.ts';
+import { type Body, money } from '../http.ts';
 
 /** Columns of the workbook's debt sheet that come from charges. */
 const CHARGE_BUCKETS = ['monthly_spending', 'transport', 'food', 'deferred', 'fixed', 'external'] as const;
@@ -22,7 +22,7 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
   const app = new Hono();
 
   // Posted actual balance per ledger account (debit-positive), optionally as of a date.
-  app.get('/balances', zValidator('query', z.object({ asOf: isoDate.optional() })), async (c) => {
+  app.get('/balances', zValidator('query', requests.balancesQuery), async (c) => {
     const { asOf } = c.req.valid('query');
     let query = db
       .selectFrom('ledger_entry as e')
@@ -38,11 +38,11 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
       .orderBy('a.code');
     if (asOf) query = query.where('e.effective_date', '<=', asOf);
     const rows = await query.execute();
-    return c.json(rows.map((row) => ({ ...row, balance_atoms: money(row.balance_atoms) })));
+    return c.json(rows.map((row) => ({ ...row, balance_atoms: money(row.balance_atoms) })) satisfies Body<typeof responses.balance>[]);
   });
 
   // Use case 7: spending by category for one month.
-  app.get('/spending', zValidator('query', z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) })), async (c) => {
+  app.get('/spending', zValidator('query', requests.spendingQuery), async (c) => {
     const { month } = c.req.valid('query');
     const rows = await db
       .selectFrom('v_monthly_category_spending as s')
@@ -52,7 +52,7 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
       .where('s.month', '=', `${month}-01`)
       .orderBy('s.spent_atoms', 'desc')
       .execute();
-    return c.json(rows.map((row) => ({ ...row, spent_atoms: money(row.spent_atoms) })));
+    return c.json(rows.map((row) => ({ ...row, spent_atoms: money(row.spent_atoms) })) satisfies Body<typeof responses.spending>[]);
   });
 
   // The workbook's balance sheet, computed from the ledger: one row per date with
@@ -124,11 +124,11 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
         envelopes: envelopes.map(({ code, display_name }, i) => ({ code, name: display_name, balance: money(reserved[i]) })),
         total: money(available + sum(reserved)),
       };
-    }));
+    }) satisfies Body<typeof responses.cashReportRow>[]);
   });
 
   // The workbook's debt sheet, computed from the ledger: one row per card cycle.
-  app.get('/reports/debt', zValidator('query', z.object({ from: isoDate.optional(), to: isoDate.optional() })), async (c) => {
+  app.get('/reports/debt', zValidator('query', requests.debtReportQuery), async (c) => {
     const { from, to } = c.req.valid('query');
     let cyclesQuery = db
       .selectFrom('card_cycle as c')
