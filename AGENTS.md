@@ -1,0 +1,58 @@
+# AGENTS.md
+
+This file provides guidance to coding agents (Claude Code, Gemini, and others) when working with code in this repository.
+
+## What this is
+
+Monedero is a personal finance app migrating from spreadsheet workbooks to a double-entry ledger: a TypeScript API (`apps/api`) over PostgreSQL, plus a terminal client (`apps/cli`). Locally it runs on Bun with PostgreSQL 16 in Podman; in production it targets AWS Lambda on Node 24 with Aurora DSQL.
+
+## Commands
+
+Everything goes through mise (`mise tasks` lists them; one-line tasks live in `mise.toml`, multi-line ones are scripts in `mise-tasks/`, where `mise-tasks/db/reset` is `db:reset`).
+
+```sh
+mise run setup        # once: tools, bun install, git hooks (core.hooksPath .githooks), data/cards.json
+mise run dev          # PostgreSQL + API with watch mode on :3000 (creates the schema on first run only)
+mise run down         # stop PostgreSQL and the Podman VM
+mise run check        # fast, no database: portability, typecheck, unit tests
+mise run check:all    # check + e2e on Node 24 + generated-type freshness (the pre-push hook)
+mise run test:e2e     # resets monedero_test from db/ and runs the e2e suite on Node 24
+mise run db:types     # regenerate apps/api/src/db/types.ts (Kysely) after any schema change
+mise run db:query 'select * from v_account_balance'
+mise run cli -- <command>   # the CLI; `mise run cli -- --help`
+```
+
+Single tests:
+- Unit (Bun): `bun test --cwd apps/api -t '<name pattern>'`, or pass a file path.
+- E2E (Node): the suite replays one story in order, so later tests depend on earlier ones; run it whole with `mise run test:e2e`, which resets `monedero_test` first.
+
+## Rules that are easy to break
+
+- **API code must run unchanged on Node 24.** `apps/api/src` may not use the `Bun` global or import from `"bun"` (`check:portable` greps for it; the app tsconfig only loads Node types). Bun is only the local runner and the unit-test runner.
+- **TypeScript is run by type stripping** (`tsconfig.base.json`): only erasable syntax (no enums, namespaces, parameter properties), relative imports keep their `.ts` extension, and `exactOptionalPropertyTypes` plus `noUncheckedIndexedAccess` are on.
+- **Money is integer atoms: 1 MXN = 10,000.** `bigint` in code and SQL (`bigint`, mapped by kysely-codegen), strings of atoms in JSON (`atoms` in `apps/api/src/http.ts`). Never use floats for amounts; convert to pesos only for display or spreadsheet cells.
+- **Schema changes:** edit `db/` (the source of truth), run `mise run db:reset` (refuses to wipe a database that has transactions unless `--force`; back up with `db:backup`), then `mise run db:types`. `check:all` fails if the generated types drift from `db/`.
+- **Aurora DSQL compatibility** (header of `db/schema.sql`): one DDL statement per transaction, foreign keys declared inline in dependency order, no sequences, triggers, arrays, or exclusion constraints, secondary indexes in `db/indexes.sql` as `CREATE INDEX ASYNC` (rewritten to plain `CREATE INDEX` for local PostgreSQL by `db:reset`).
+- **Personal data never enters the repository.** Real amounts, card limits, bank aliases, and people's names stay in `data/` and `out/` (ignored except `*.example.*`; relocatable with `MONEDERO_DATA_DIR` / `MONEDERO_OUTPUT_DIR`, usually via an untracked `mise.local.toml`). Tests, fixtures, and examples use fictional values only.
+- **Commit messages are a single line**: an imperative English subject, no body, no trailers.
+
+## Architecture
+
+### Database (`db/`)
+
+- Double-entry ledger: a `financial_transaction` header with `ledger_entry` lines (debit positive, credit negative) that must sum to zero. Each `financial_account` (a card, a debit account) owns `ledger_account` rows; a debit account is split into envelope accounts by `role` (`ENVELOPE_AVAILABLE`, `ENVELOPE_SAVINGS`, `ENVELOPE_TITHING`), and parent accounts reject direct postings.
+- Multi-tenant by construction: every table carries `workspace_id` and references use composite `(workspace_id, id)` foreign keys. Until authentication exists, the API serves the fixed `MONEDERO_WORKSPACE_ID`.
+- Card liability lines link to a `card_cycle`; MSI and fixed charges are `schedule` rows (with `installment_plan` / `recurring_rule`) whose `schedule_occurrence` rows are fulfilled by transactions.
+- Categories drive reports through `category_tag` (`FOOD`, `TRANSPORT`, `FIXED`, `INSTALLMENT`, `MONTHLY_SPENDING`, …), not through hardcoded category IDs.
+- Seeds: `db/seed.sql` is a generic catalog with fixed IDs whose last block groups kinds (`01xx` parties, `02xx` financial accounts, `03xx` ledger accounts, `04xx` categories, `05xx` card cycles). `db:reset` then loads the personal `data/seed.sql` if present (an empty `MONEDERO_DATA_SEED` skips it); the e2e suite loads `db/fixtures/e2e.sql` instead and never the personal seed.
+
+### API (`apps/api`)
+
+- Hono app built by `createApp(db, workspaceId)` (`src/app.ts`); `src/runtime.ts` wires config and Kysely, and both entry points share it: `src/dev.ts` (Bun) and `src/node.ts` (Node, the Lambda shape).
+- Routes are grouped by area in `src/routes/` and validate input with zod. All posting goes through `src/ledger/post-transaction.ts`, which enforces balance, postable accounts, and occurrence fulfillment, and raises `LedgerError` codes that `app.ts` maps to HTTP 409/422.
+- Every create endpoint is idempotent: transactions and schedules take an `idempotencyKey` (a repeat returns `200` with `created: false`); accounts and card cycles are matched by their natural keys. IDs are UUIDv7 generated in the application (`src/ids.ts`).
+- Reports (`src/routes/reports.ts`) rebuild the workbook's views from the ledger: `/reports/debt` (columns per card cycle from category tags, receivables as `external`) and `/reports/cash` (envelope balances per date).
+
+### CLI (`apps/cli`)
+
+A Bun + Ink client of the API; it never touches the database. `import` turns a workbook folder (`balance.xlsx`) into an idempotent plan: every additive term of a cell formula becomes its own transaction keyed by its source cell (`src/workbook/formula.ts`, `src/import/plan.ts`), then `src/import/execute.ts` posts it. `summary --workbooks` compares API reports with the workbook cell by cell. Card definitions are read from `<data>/cards.json` and file locations from `src/paths.ts`. The bin launcher (`apps/cli/bin/monedero`) loads the project's mise environment without changing the working directory, so relative paths resolve from where it is called.
