@@ -36,6 +36,17 @@ Single tests:
 - **Personal data never enters the repository.** Real amounts, card limits, bank aliases, and people's names stay in `data/` and `out/` (ignored except `*.example.*`; relocatable with `MONEDERO_DATA_DIR` / `MONEDERO_OUTPUT_DIR`, usually via an untracked `mise.local.toml`). Tests, fixtures, and examples use fictional values only.
 - **Commit messages are a single line**: an imperative English subject, no body, no trailers.
 
+## Code style
+
+- Code and comments in English.
+- Functional style where possible: pure functions, expressions, and transformations over
+  loops with mutable state, unless it costs meaningful performance.
+- Prefer `const`. Use `let` only when it is reasonably necessary and the functional
+  alternative would be harder to understand.
+- Use modern array methods (`map`, `filter`, `flatMap`, `reduce`, `find`, `findLast`,
+  `some`, `every`, `at`, `toSorted`, `toReversed`, `Object.groupBy`, `Map.groupBy`, …)
+  over manual loops and index bookkeeping.
+
 ## Architecture
 
 ### Database (`db/`)
