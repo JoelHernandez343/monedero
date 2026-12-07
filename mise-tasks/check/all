@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run every check: portability, types, unit tests, generated types, and Node 24 e2e (pre-push hook)"
+#MISE description="Run every check: portability, types, unit tests, generated types, and Node e2e (pre-push hook)"
 #MISE depends=["check", "test:e2e"]
 set -euo pipefail
 

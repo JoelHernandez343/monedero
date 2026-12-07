@@ -1,6 +1,6 @@
 # Monedero
 
-Personal finance app migrating from spreadsheet workbooks to a ledger-based API: a TypeScript API (`apps/api`, Bun locally and Node 24 on AWS Lambda) over PostgreSQL, and a terminal client (`apps/cli`).
+Personal finance app migrating from spreadsheet workbooks to a ledger-based API: a TypeScript API (`apps/api`, Bun locally and Node on AWS Lambda) over PostgreSQL, and a terminal client (`apps/cli`).
 
 ## Documents
 
@@ -21,8 +21,8 @@ mise run down    # stop PostgreSQL and the Podman VM
 | --- | --- |
 | `mise run dev` / `down` | Start or stop everything |
 | `mise run check` | Fast checks without a database: Bun-API portability, type-check, unit tests (Bun) |
-| `mise run check:all` | Everything, including generated-type freshness and end-to-end tests on Node 24. Runs on `git push` |
-| `mise run test:e2e` | End-to-end tests on Node 24 against the separate `monedero_test` database |
+| `mise run check:all` | Everything, including generated-type freshness and end-to-end tests on Node. Runs on `git push` |
+| `mise run test:e2e` | End-to-end tests on Node against the separate `monedero_test` database |
 | `mise run db:up` / `db:down` | Start or stop PostgreSQL only |
 | `mise run db:psql` | Interactive `psql` inside the container |
 | `mise run db:query 'select ...'` | Run one SQL statement |
@@ -31,7 +31,7 @@ mise run down    # stop PostgreSQL and the Podman VM
 | `mise run db:reset` | Recreate the schema from `db/` with the base catalog and your personal seed (`data/seed.sql`, if present); refuses if transactions exist unless `--force` |
 | `mise run db:types` | Regenerate Kysely types (`apps/api/src/db/types.ts`) after a schema change |
 | `mise run db:destroy` | Remove the container and its data volume |
-| `mise run api:node` | Run the API on Node 24, the Lambda runtime |
+| `mise run api:node` | Run the API on Node, the Lambda runtime |
 
 One-line tasks are defined in `mise.toml`; multi-line tasks are scripts in [`mise-tasks/`](mise-tasks/), where the path is the task name (`mise-tasks/db/reset` → `db:reset`).
 

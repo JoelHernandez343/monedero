@@ -1,4 +1,4 @@
-// Node 24 entry point (the Lambda runtime): `mise run api:node`.
+// Node entry point (the Lambda runtime): `mise run api:node`.
 import { serve } from '@hono/node-server';
 import { appFromEnv } from './runtime.ts';
 

@@ -1,4 +1,4 @@
-// End-to-end tests on Node 24 (the Lambda runtime), against a freshly reset
+// End-to-end tests on Node (the Lambda runtime), against a freshly reset
 // database: `mise run test:e2e`. Replays the November story from db/fixtures/e2e.sql.
 import { serve, type ServerType } from '@hono/node-server';
 import assert from 'node:assert/strict';

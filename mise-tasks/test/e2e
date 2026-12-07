@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="End-to-end tests on Node 24 against the separate monedero_test database"
+#MISE description="End-to-end tests on Node against the separate monedero_test database"
 #MISE depends=["db:up"]
 set -euo pipefail
 

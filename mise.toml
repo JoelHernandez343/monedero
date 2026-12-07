@@ -3,12 +3,12 @@
 # One-line tasks live here; multi-line tasks are scripts in mise-tasks/, where
 # the path is the task name (mise-tasks/db/reset -> db:reset).
 #
-# Bun is the local toolchain (install, dev server, unit tests). Node 24 is the
+# Bun is the local toolchain (install, dev server, unit tests). Node is the
 # AWS Lambda runtime, so the API is also run and end-to-end tested on Node.
 
 [tools]
 bun = "1.4.5"
-node = "24"
+node = "26"
 
 [env]
 DATABASE_URL = "postgres://monedero:monedero@localhost:5432/monedero"
@@ -46,7 +46,7 @@ description = "Run the API on Bun with watch mode"
 run = "bun --watch apps/api/src/dev.ts"
 
 [tasks."api:node"]
-description = "Run the API on Node 24 (the Lambda runtime)"
+description = "Run the API on Node (the Lambda runtime)"
 run = "node apps/api/src/node.ts"
 
 # --- Checks -------------------------------------------------------------------

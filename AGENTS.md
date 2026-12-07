@@ -4,7 +4,7 @@ This file provides guidance to coding agents (Claude Code, Gemini, and others) w
 
 ## What this is
 
-Monedero is a personal finance app migrating from spreadsheet workbooks to a double-entry ledger: a TypeScript API (`apps/api`) over PostgreSQL, plus a terminal client (`apps/cli`). Locally it runs on Bun with PostgreSQL 16 in Podman; in production it targets AWS Lambda on Node 24 with Aurora DSQL.
+Monedero is a personal finance app migrating from spreadsheet workbooks to a double-entry ledger: a TypeScript API (`apps/api`) over PostgreSQL, plus a terminal client (`apps/cli`). Locally it runs on Bun with PostgreSQL 16 in Podman; in production it targets AWS Lambda on Node with Aurora DSQL.
 
 ## Commands
 
@@ -15,8 +15,8 @@ mise run setup        # once: tools, bun install, git hooks (core.hooksPath .git
 mise run dev          # PostgreSQL + API with watch mode on :3000 (creates the schema on first run only)
 mise run down         # stop PostgreSQL and the Podman VM
 mise run check        # fast, no database: portability, typecheck, unit tests
-mise run check:all    # check + e2e on Node 24 + generated-type freshness (the pre-push hook)
-mise run test:e2e     # resets monedero_test from db/ and runs the e2e suite on Node 24
+mise run check:all    # check + e2e on Node + generated-type freshness (the pre-push hook)
+mise run test:e2e     # resets monedero_test from db/ and runs the e2e suite on Node
 mise run db:types     # regenerate apps/api/src/db/types.ts (Kysely) after any schema change
 mise run db:query 'select * from v_account_balance'
 mise run cli -- <command>   # the CLI; `mise run cli -- --help`
@@ -28,7 +28,7 @@ Single tests:
 
 ## Rules that are easy to break
 
-- **API code must run unchanged on Node 24.** `apps/api/src` may not use the `Bun` global or import from `"bun"` (`check:portable` greps for it; the app tsconfig only loads Node types). Bun is only the local runner and the unit-test runner.
+- **API code must run unchanged on Node.** `apps/api/src` may not use the `Bun` global or import from `"bun"` (`check:portable` greps for it; the app tsconfig only loads Node types). Bun is only the local runner and the unit-test runner.
 - **TypeScript is run by type stripping** (`tsconfig.base.json`): only erasable syntax (no enums, namespaces, parameter properties), relative imports keep their `.ts` extension, and `exactOptionalPropertyTypes` plus `noUncheckedIndexedAccess` are on.
 - **Money is integer atoms: 1 MXN = 10,000.** `bigint` in code and SQL (`bigint`, mapped by kysely-codegen), strings of atoms in JSON (`atoms` in `apps/api/src/http.ts`). Never use floats for amounts; convert to pesos only for display or spreadsheet cells.
 - **Schema changes:** edit `db/` (the source of truth), run `mise run db:reset` (refuses to wipe a database that has transactions unless `--force`; back up with `db:backup`), then `mise run db:types`. `check:all` fails if the generated types drift from `db/`.

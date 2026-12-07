@@ -10,7 +10,7 @@
     "noEmit": true,
     "skipLibCheck": true,
 
-    // Node 24 runs .ts files by stripping types, so only erasable syntax is
+    // Node runs .ts files by stripping types, so only erasable syntax is
     // allowed (no enums, namespaces, or parameter properties) and relative
     // imports keep their .ts extension.
     "erasableSyntaxOnly": true,
