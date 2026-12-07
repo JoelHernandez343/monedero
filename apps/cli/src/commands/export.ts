@@ -93,7 +93,10 @@ function defaultFile(): string {
   return join(outputDir(), 'exports', `balance-${stamp}.xlsx`);
 }
 
-export async function runExport(target: string | undefined): Promise<void> {
+/** Where the workbook went and how many rows each sheet got. */
+export interface ExportReport { file: string; cycles: number; cashDates: number }
+
+export async function exportWorkbook(target: string | undefined): Promise<ExportReport> {
   const file = target ?? defaultFile();
   mkdirSync(dirname(file), { recursive: true });
   const [debt, cash] = await Promise.all([api.debtReport(), api.cashReport()]);
@@ -102,5 +105,8 @@ export async function runExport(target: string | undefined): Promise<void> {
   debtSheet(workbook, debt);
   balanceSheet(workbook, cash);
   await workbook.xlsx.writeFile(file);
-  console.log(`\n  ${file}: ${debt.length} ciclos (debt) y ${cash.length} fechas con movimientos de efectivo (balance)\n`);
+  return { file, cycles: debt.length, cashDates: cash.length };
 }
+
+export const renderExport = (report: ExportReport) =>
+  `\n  ${report.file}: ${report.cycles} ciclos (debt) y ${report.cashDates} fechas con movimientos de efectivo (balance)\n`;

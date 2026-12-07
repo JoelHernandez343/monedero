@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { executePlan } from '../import/execute.ts';
+import { executePlan, type ImportProgress, type ImportResult } from '../import/execute.ts';
 import { workbookConfig } from '../import/config.ts';
 import { planBalanceImport, type ImportPlan } from '../import/plan.ts';
 import { formatAtoms } from '../money.ts';
@@ -25,57 +25,94 @@ export async function loadPlan(dir: string, until: string): Promise<ImportPlan> 
   return planBalanceImport(await readBalanceWorkbook(balanceWorkbookPath(dir)), until);
 }
 
-function describe(plan: ImportPlan): string {
-  const byType = Map.groupBy(plan.transactions, (tx) => tx.type);
-  const installments = plan.schedules.filter((s) => s.type === 'INSTALLMENT');
-  const linked = plan.transactions.filter((tx) => tx.fulfills).length;
-  const lines = [
-    `  Tarjetas         ${plan.cards.length}  (${plan.cards.map((c) => c.name).join(', ')})`,
-    `  Ciclos           ${plan.cycles.length}`,
-    `  MSI              ${installments.length} planes, ${linked} mensualidades ligadas a un plan`,
-    `  Cargos fijos     ${plan.schedules.length - installments.length}  (${plan.skipped.otherPeoplesFixedCharges} de otras personas omitidos)`,
-    `  Transacciones    ${plan.transactions.length}`,
-    ...[...byType].map(([type, txs]) => `    ${type.padEnd(18)} ${String(txs.length).padStart(5)}`),
-    `  Omitidas (futuras, después de la fecha de corte): ${plan.skipped.futureDebtRows} filas de debt, ${plan.skipped.futureBalanceRows} quincenas`,
-  ];
-  if (plan.warnings.length > 0) {
-    lines.push('', `  Avisos (${plan.warnings.length}):`, ...plan.warnings.map((w) => `    ${w.address.padEnd(14)} ${w.message}`));
-  }
-  return lines.join('\n');
+/** What an import found in the workbook and, unless it was a dry run, what it created. */
+export interface ImportReport {
+  workbook: string;
+  until: string;
+  dryRun: boolean;
+  plan: {
+    cards: string[];
+    cycles: number;
+    installmentPlans: number;
+    linkedInstallments: number;
+    fixedCharges: number;
+    transactions: number;
+    transactionsByType: Record<string, number>;
+    /** Sum of the positive lines of every transaction. */
+    movementAtoms: bigint;
+    skipped: ImportPlan['skipped'];
+    warnings: ImportPlan['warnings'];
+  };
+  /** Other workbooks in the folder that a later importer will read. */
+  pendingWorkbooks: string[];
+  result?: ImportResult;
 }
 
-export async function runImport(dir: string, options: { dryRun: boolean; until: string }): Promise<void> {
+function planSummary(plan: ImportPlan): ImportReport['plan'] {
+  const installments = plan.schedules.filter((s) => s.type === 'INSTALLMENT');
+  return {
+    cards: plan.cards.map((card) => card.name),
+    cycles: plan.cycles.length,
+    installmentPlans: installments.length,
+    linkedInstallments: plan.transactions.filter((tx) => tx.fulfills).length,
+    fixedCharges: plan.schedules.length - installments.length,
+    transactions: plan.transactions.length,
+    transactionsByType: Object.fromEntries([...Map.groupBy(plan.transactions, (tx) => tx.type)].map(([type, txs]) => [type, txs.length])),
+    movementAtoms: plan.transactions
+      .flatMap((tx) => tx.lines.map((line) => line.amountAtoms))
+      .filter((atoms) => atoms > 0n)
+      .reduce((sum, atoms) => sum + atoms, 0n),
+    skipped: plan.skipped,
+    warnings: plan.warnings,
+  };
+}
+
+/** Plans the import of a workbook folder and, unless `dryRun`, sends it to the API. */
+export async function importWorkbook(
+  dir: string,
+  options: { dryRun: boolean; until: string },
+  onProgress: (progress: ImportProgress) => void = () => {},
+): Promise<ImportReport> {
   const plan = await loadPlan(dir, options.until);
   const { files } = workbookConfig();
-  const ignored = files.pending.filter((name) => findWorkbook(dir, name));
-  console.log(`\n${files.balance} hasta ${options.until}:\n${describe(plan)}`);
-  if (ignored.length > 0) console.log(`\n  ${ignored.join(' y ')}: se importarán en la siguiente vuelta.`);
+  const report: ImportReport = {
+    workbook: files.balance,
+    until: options.until,
+    dryRun: options.dryRun,
+    plan: planSummary(plan),
+    pendingWorkbooks: files.pending.filter((name) => findWorkbook(dir, name)),
+  };
+  return options.dryRun ? report : { ...report, result: await executePlan(plan, onProgress) };
+}
 
-  const total = plan.transactions.reduce((sum, tx) => sum + tx.lines.filter((l) => l.amountAtoms > 0n).reduce((s, l) => s + l.amountAtoms, 0n), 0n);
-  console.log(`\n  Movimiento total: ${formatAtoms(total)}`);
-  if (options.dryRun) {
-    console.log('\n--dry-run: no se envió nada a la API.\n');
-    return;
-  }
-
-  // Redraw one progress line per stage in a terminal; print each stage once when piped.
-  let lastStage = '';
-  const result = await executePlan(plan, ({ stage, done, total }) => {
-    if (stage !== lastStage) {
-      if (lastStage) process.stdout.write('\n');
-      lastStage = stage;
-      if (!process.stdout.isTTY) process.stdout.write(`  ${stage}: ${total}`);
-    }
-    if (process.stdout.isTTY) process.stdout.write(`\r  ${stage}: ${done}/${total}`);
-  });
-  process.stdout.write('\n\n');
-  for (const kind of ['cards', 'cycles', 'schedules', 'transactions'] as const) {
-    console.log(`  ${kind.padEnd(13)} ${String(result.created[kind]).padStart(5)} nuevos, ${String(result.existing[kind]).padStart(5)} ya existían`);
-  }
-  if (result.failures.length > 0) {
-    console.log(`\n  ${result.failures.length} transacciones fallaron:`);
-    for (const failure of result.failures.slice(0, 20)) console.log(`    ${failure.key}: ${failure.message}`);
-    process.exitCode = 1;
-  }
-  console.log('');
+export function renderImport(report: ImportReport): string {
+  const { plan, result } = report;
+  const lines = [
+    '',
+    `${report.workbook} hasta ${report.until}:`,
+    `  Tarjetas         ${plan.cards.length}  (${plan.cards.join(', ')})`,
+    `  Ciclos           ${plan.cycles}`,
+    `  MSI              ${plan.installmentPlans} planes, ${plan.linkedInstallments} mensualidades ligadas a un plan`,
+    `  Cargos fijos     ${plan.fixedCharges}  (${plan.skipped.otherPeoplesFixedCharges} de otras personas omitidos)`,
+    `  Transacciones    ${plan.transactions}`,
+    ...Object.entries(plan.transactionsByType).map(([type, count]) => `    ${type.padEnd(18)} ${String(count).padStart(5)}`),
+    `  Omitidas (futuras, después de la fecha de corte): ${plan.skipped.futureDebtRows} filas de debt, ${plan.skipped.futureBalanceRows} quincenas`,
+    ...(plan.warnings.length > 0
+      ? ['', `  Avisos (${plan.warnings.length}):`, ...plan.warnings.map((w) => `    ${w.address.padEnd(14)} ${w.message}`)]
+      : []),
+    ...(report.pendingWorkbooks.length > 0 ? ['', `  ${report.pendingWorkbooks.join(' y ')}: se importarán en la siguiente vuelta.`] : []),
+    '',
+    `  Movimiento total: ${formatAtoms(plan.movementAtoms)}`,
+    '',
+  ];
+  if (!result) return [...lines, '--dry-run: no se envió nada a la API.', ''].join('\n');
+  const kinds = ['cards', 'cycles', 'schedules', 'transactions'] as const;
+  return [
+    ...lines,
+    ...kinds.map((kind) => `  ${kind.padEnd(13)} ${String(result.created[kind]).padStart(5)} nuevos, ${String(result.existing[kind]).padStart(5)} ya existían`),
+    ...(result.failures.length > 0
+      ? ['', `  ${result.failures.length} transacciones fallaron:`, ...result.failures.slice(0, 20).map((f) => `    ${f.key}: ${f.message}`)]
+      : []),
+    '',
+  ].join('\n');
 }

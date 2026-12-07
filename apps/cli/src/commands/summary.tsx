@@ -13,18 +13,22 @@ const differs = (a: bigint, b: bigint) => (a > b ? a - b : b - a) >= TOLERANCE;
 const delta = (excel: bigint, api: bigint) => (differs(excel, api) ? formatAtoms(api - excel) : '✓');
 const deltaColor = (excel: bigint, api: bigint) => (differs(excel, api) ? 'red' : 'green');
 
-interface CycleComparison { account: string; closesOn: string; address: string; excel: bigint; projected: bigint; api: bigint; pending: bigint }
-interface FortnightComparison {
+export interface CycleComparison {
+  account: string; closesOn: string; address: string; excel: bigint; projected: bigint; api: bigint; pending: bigint; matches: boolean;
+}
+export interface FortnightComparison {
   date: string; address: string;
   excelLeft: bigint; apiLeft: bigint; excelTotal: bigint; apiTotal: bigint;
   /** Reserved envelopes, one pair per configured column. */
   envelopes: { excel: bigint; api: bigint }[];
+  matches: boolean;
 }
 
-const envelopeDelta = (f: FortnightComparison) => f.envelopes.reduce((sum, e) => sum + (e.api - e.excel), 0n);
-const envelopesDiffer = (f: FortnightComparison) => f.envelopes.some((e) => differs(e.excel, e.api));
+type Envelopes = Pick<FortnightComparison, 'envelopes'>;
+const envelopeDelta = (f: Envelopes) => f.envelopes.reduce((sum, e) => sum + (e.api - e.excel), 0n);
+const envelopesDiffer = (f: Envelopes) => f.envelopes.some((e) => differs(e.excel, e.api));
 
-async function compare(dir: string, until: string) {
+async function compare(dir: string, until: string): Promise<{ cycles: CycleComparison[]; fortnights: FortnightComparison[] }> {
   const [workbook, debt, cash] = await Promise.all([
     readBalanceWorkbook(balanceWorkbookPath(dir)),
     api.debtReport(),
@@ -48,7 +52,8 @@ async function compare(dir: string, until: string) {
         api: BigInt(apiRow?.subtotal_debt ?? '0'),
         pending: BigInt(apiRow?.pending ?? '0'),
       };
-    });
+    })
+    .map((cycle) => ({ ...cycle, matches: !differs(cycle.excel, cycle.api) }));
 
   // The cash report has a row per date with movements; a workbook date takes the
   // balances of the last one on or before it.
@@ -70,15 +75,52 @@ async function compare(dir: string, until: string) {
         excelTotal: ENVELOPE_COLUMNS.reduce((sum, column) => sum + atoms(row.cells[column].value), atoms(row.cells.G.value)),
         apiTotal: BigInt(apiRow?.total ?? '0'),
       };
-    });
+    })
+    .map((fortnight) => ({
+      ...fortnight,
+      matches: !differs(fortnight.excelLeft, fortnight.apiLeft) && !envelopesDiffer(fortnight) && !differs(fortnight.excelTotal, fortnight.apiTotal),
+    }));
   return { cycles, fortnights };
 }
 
-function ComparisonReport({ cycles, fortnights, all }: { cycles: CycleComparison[]; fortnights: FortnightComparison[]; all: boolean }) {
-  const cycleDiffs = cycles.filter((c) => differs(c.excel, c.api));
-  const fortnightDiffs = fortnights.filter((f) => differs(f.excelLeft, f.apiLeft) || envelopesDiffer(f) || differs(f.excelTotal, f.apiTotal));
-  const unpaid = cycles.filter((c) => c.pending >= TOLERANCE);
-  const overpaid = cycles.filter((c) => c.pending <= -TOLERANCE);
+/** The workbook against the API: totals, and the rows that differ (or every row with `all`). */
+export interface ComparisonReport {
+  until: string;
+  all: boolean;
+  cycles: { total: number; matching: number; unpaid: number; overpaid: number; rows: CycleComparison[] };
+  fortnights: { total: number; matching: number; rows: FortnightComparison[] };
+}
+
+export async function compareWithWorkbook(dir: string, options: { until: string; all: boolean }): Promise<ComparisonReport> {
+  const { cycles, fortnights } = await compare(dir, options.until);
+  const shown = <T extends { matches: boolean }>(rows: T[]) => (options.all ? rows : rows.filter((row) => !row.matches));
+  return {
+    until: options.until,
+    all: options.all,
+    cycles: {
+      total: cycles.length,
+      matching: cycles.filter((c) => c.matches).length,
+      unpaid: cycles.filter((c) => c.pending >= TOLERANCE).length,
+      overpaid: cycles.filter((c) => c.pending <= -TOLERANCE).length,
+      rows: shown(cycles),
+    },
+    fortnights: { total: fortnights.length, matching: fortnights.filter((f) => f.matches).length, rows: shown(fortnights) },
+  };
+}
+
+/** What the API holds: non-zero balances and the latest card cycles. */
+export interface ApiSummary { balances: Balance[]; recentCycles: DebtReportRow[] }
+
+export async function summarizeApi(): Promise<ApiSummary> {
+  const [debt, balances] = await Promise.all([api.debtReport(), api.balances()]);
+  return { balances: balances.filter((b) => b.balance_atoms !== '0'), recentCycles: debt.slice(-10) };
+}
+
+export const renderComparison = (report: ComparisonReport) => renderToString(<ComparisonView report={report} />);
+export const renderApiSummary = (summary: ApiSummary) => renderToString(<ApiSummaryView summary={summary} />);
+
+function ComparisonView({ report }: { report: ComparisonReport }) {
+  const { cycles, fortnights, all } = report;
 
   const cycleColumns: Column<CycleComparison>[] = [
     { header: 'Tarjeta', width: 16, value: (c) => c.account },
@@ -101,11 +143,11 @@ function ComparisonReport({ cycles, fortnights, all }: { cycles: CycleComparison
     { header: 'Total Δ', width: 11, align: 'right', value: (f) => delta(f.excelTotal, f.apiTotal), color: (f) => deltaColor(f.excelTotal, f.apiTotal) },
   ];
 
-  const status = (label: string, total: number, bad: number) => (
+  const status = (label: string, { total, matching }: { total: number; matching: number }) => (
     <Text>
       {label.padEnd(34)}
-      <Text bold color={bad === 0 ? 'green' : 'yellow'}>{`${total - bad}/${total} cuadran`}</Text>
-      {bad > 0 && <Text color="yellow">{`  · ${bad} con diferencias`}</Text>}
+      <Text bold color={matching === total ? 'green' : 'yellow'}>{`${matching}/${total} cuadran`}</Text>
+      {matching < total && <Text color="yellow">{`  · ${total - matching} con diferencias`}</Text>}
     </Text>
   );
 
@@ -113,23 +155,23 @@ function ComparisonReport({ cycles, fortnights, all }: { cycles: CycleComparison
     <Box flexDirection="column" paddingY={1}>
       <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1} alignSelf="flex-start">
         <Text bold color="cyan">EXCEL vs API</Text>
-        {status('Ciclos de tarjeta (debt!N)', cycles.length, cycleDiffs.length)}
+        {status('Ciclos de tarjeta (debt!N)', cycles)}
         <Text dimColor>{'  N sin proyecciones (I fijos futuros, J presupuesto, K simulación)'}</Text>
-        {status('Quincenas (Left, sobres, total)', fortnights.length, fortnightDiffs.length)}
-        <Text>{'Ciclos con saldo sin pagar'.padEnd(34)}<Text bold>{unpaid.length}</Text></Text>
-        <Text>{'Ciclos pagados de más'.padEnd(34)}<Text bold>{overpaid.length}</Text></Text>
+        {status('Quincenas (Left, sobres, total)', fortnights)}
+        <Text>{'Ciclos con saldo sin pagar'.padEnd(34)}<Text bold>{cycles.unpaid}</Text></Text>
+        <Text>{'Ciclos pagados de más'.padEnd(34)}<Text bold>{cycles.overpaid}</Text></Text>
       </Box>
-      <Table title={all ? 'Ciclos' : 'Ciclos con diferencias'} columns={cycleColumns} rows={all ? cycles : cycleDiffs} empty="Ninguno 🎉" />
-      <Table title={all ? 'Quincenas' : 'Quincenas con diferencias'} columns={fortnightColumns} rows={all ? fortnights : fortnightDiffs} empty="Ninguna 🎉" />
+      <Table title={all ? 'Ciclos' : 'Ciclos con diferencias'} columns={cycleColumns} rows={cycles.rows} empty="Ninguno 🎉" />
+      <Table title={all ? 'Quincenas' : 'Quincenas con diferencias'} columns={fortnightColumns} rows={fortnights.rows} empty="Ninguna 🎉" />
     </Box>
   );
 }
 
-function ApiReport({ debt, balances }: { debt: DebtReportRow[]; balances: Balance[] }) {
-  const recent = debt.slice(-10);
+function ApiSummaryView({ summary }: { summary: ApiSummary }) {
+  const { balances, recentCycles: recent } = summary;
   return (
     <Box flexDirection="column" paddingY={1}>
-      <Table title="Saldos" rows={balances.filter((b) => b.balance_atoms !== '0')} columns={[
+      <Table title="Saldos" rows={balances} columns={[
         { header: 'Cuenta', width: 30, value: (b) => b.code },
         { header: 'Saldo', width: 15, align: 'right', value: (b) => formatAtoms(b.balance_atoms) },
       ]} />
@@ -145,14 +187,4 @@ function ApiReport({ debt, balances }: { debt: DebtReportRow[]; balances: Balanc
       <Text dimColor>{'\nPara comparar contra el Excel: monedero summary --workbooks <carpeta>'}</Text>
     </Box>
   );
-}
-
-export async function runSummary(options: { workbooks: string | undefined; all: boolean; until: string }): Promise<void> {
-  if (options.workbooks) {
-    const { cycles, fortnights } = await compare(options.workbooks, options.until);
-    console.log(renderToString(<ComparisonReport cycles={cycles} fortnights={fortnights} all={options.all} />));
-    return;
-  }
-  const [debt, balances] = await Promise.all([api.debtReport(), api.balances()]);
-  console.log(renderToString(<ApiReport debt={debt} balances={balances} />));
 }
