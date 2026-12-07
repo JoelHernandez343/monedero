@@ -12,7 +12,7 @@ insert into party (id, workspace_id, kind, display_name, status) values
   ('00000000-0000-7000-8000-000000000102', '00000000-0000-7000-8000-000000000001', 'PERSON',      'Sam',           'ACTIVE'),
   ('00000000-0000-7000-8000-000000000103', '00000000-0000-7000-8000-000000000001', 'INSTITUTION', 'Banco Ejemplo', 'ACTIVE');
 
--- A debit account with three envelopes: available, savings, and a reserve.
+-- A debit account with what can be spent and two reserved envelopes.
 insert into financial_account
   (id, workspace_id, owner_party_id, institution_party_id, account_type, stable_name, currency, status) values
   ('00000000-0000-7000-8000-000000000201', '00000000-0000-7000-8000-000000000001',
@@ -26,16 +26,16 @@ insert into ledger_account
    'asset:cash:debit', 'ASSET', 'PHYSICAL_CASH', 'DEBIT', false);
 
 insert into ledger_account
-  (id, workspace_id, financial_account_id, parent_id, party_id, code, account_class, role, normal_balance) values
+  (id, workspace_id, financial_account_id, parent_id, party_id, code, display_name, account_class, role, normal_balance) values
   ('00000000-0000-7000-8000-000000000302', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000201', '00000000-0000-7000-8000-000000000301', null,
-   'asset:cash:debit:available', 'ASSET', 'ENVELOPE_AVAILABLE', 'DEBIT'),
+   'asset:cash:debit:available', 'Disponible', 'ASSET', 'ENVELOPE_AVAILABLE', 'DEBIT'),
   ('00000000-0000-7000-8000-000000000303', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000201', '00000000-0000-7000-8000-000000000301', null,
-   'asset:cash:debit:savings', 'ASSET', 'ENVELOPE_SAVINGS', 'DEBIT'),
+   'asset:cash:debit:savings', 'Ahorro', 'ASSET', 'ENVELOPE_RESERVED', 'DEBIT'),
   ('00000000-0000-7000-8000-000000000304', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000201', '00000000-0000-7000-8000-000000000301', null,
-   'asset:cash:debit:reserve', 'ASSET', 'ENVELOPE_TITHING', 'DEBIT'),
+   'asset:cash:debit:reserve', 'Fondo de emergencia', 'ASSET', 'ENVELOPE_RESERVED', 'DEBIT'),
   -- What Sam owes you for purchases you paid for them.
   ('00000000-0000-7000-8000-000000000306', '00000000-0000-7000-8000-000000000001', null, null, '00000000-0000-7000-8000-000000000102',
-   'asset:receivable:sam', 'ASSET', 'RECEIVABLE', 'DEBIT');
+   'asset:receivable:sam', null, 'ASSET', 'RECEIVABLE', 'DEBIT');
 
 -- A subcategory of Comida (FOOD) that counts as monthly spending.
 insert into category (id, workspace_id, parent_id, code, display_name) values

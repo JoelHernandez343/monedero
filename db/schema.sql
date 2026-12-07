@@ -145,6 +145,8 @@ create table card_cycle (
 
 -- Coarse ledger accounts: cash envelopes, card liability, receivables, general
 -- expense, income. Spending categories are a dimension on ledger_entry.
+-- A cash account is split into envelopes by role: ENVELOPE_AVAILABLE is what can
+-- be spent, ENVELOPE_RESERVED is money set aside, and display_name says what for.
 create table ledger_account (
   id uuid primary key,
   workspace_id uuid not null references workspace (id),
@@ -152,6 +154,7 @@ create table ledger_account (
   parent_id uuid,
   party_id uuid,
   code text not null,
+  display_name text,
   account_class text not null check (account_class in
     ('ASSET', 'LIABILITY', 'INCOME', 'EXPENSE', 'EQUITY', 'MEMO')),
   role text not null,

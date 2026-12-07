@@ -29,7 +29,7 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
   app.get('/ledger-accounts', async (c) => {
     const rows = await db
       .selectFrom('ledger_account')
-      .select(['id', 'code', 'account_class', 'role', 'normal_balance', 'allows_direct_posting', 'financial_account_id'])
+      .select(['id', 'code', 'display_name', 'account_class', 'role', 'normal_balance', 'allows_direct_posting', 'financial_account_id'])
       .where('workspace_id', '=', workspaceId)
       .orderBy('code')
       .execute();

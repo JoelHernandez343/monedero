@@ -1,5 +1,5 @@
 -- Test fixture loaded after db/seed.sql into monedero_test only (see
--- mise-tasks/test/e2e). A debit account with envelopes, a friend who owes a
+-- mise-tasks/test/e2e). A debit account with two reserved envelopes, a friend who owes a
 -- share of purchases, a groceries category, and a credit card with two cycles
 -- for the November story.
 
@@ -24,15 +24,17 @@ insert into ledger_account
    'asset:cash:test', 'ASSET', 'PHYSICAL_CASH', 'DEBIT', false);
 
 insert into ledger_account
-  (id, workspace_id, financial_account_id, parent_id, party_id, code, account_class, role, normal_balance) values
+  (id, workspace_id, financial_account_id, parent_id, party_id, code, display_name, account_class, role, normal_balance) values
   ('00000000-0000-7000-8000-000000000302', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000201', '00000000-0000-7000-8000-000000000301', null,
-   'asset:cash:test:available', 'ASSET', 'ENVELOPE_AVAILABLE', 'DEBIT'),
+   'asset:cash:test:available', 'Disponible', 'ASSET', 'ENVELOPE_AVAILABLE', 'DEBIT'),
   ('00000000-0000-7000-8000-000000000303', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000201', '00000000-0000-7000-8000-000000000301', null,
-   'asset:cash:test:savings', 'ASSET', 'ENVELOPE_SAVINGS', 'DEBIT'),
+   'asset:cash:test:savings', 'Ahorro', 'ASSET', 'ENVELOPE_RESERVED', 'DEBIT'),
+  ('00000000-0000-7000-8000-000000000304', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000201', '00000000-0000-7000-8000-000000000301', null,
+   'asset:cash:test:trip', 'Viaje', 'ASSET', 'ENVELOPE_RESERVED', 'DEBIT'),
   ('00000000-0000-7000-8000-000000000305', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000202', null, null,
-   'liability:card:test', 'LIABILITY', 'CARD_LIABILITY', 'CREDIT'),
+   'liability:card:test', null, 'LIABILITY', 'CARD_LIABILITY', 'CREDIT'),
   ('00000000-0000-7000-8000-000000000306', '00000000-0000-7000-8000-000000000001', null, null, '00000000-0000-7000-8000-000000000102',
-   'asset:receivable:sam', 'ASSET', 'RECEIVABLE', 'DEBIT');
+   'asset:receivable:sam', null, 'ASSET', 'RECEIVABLE', 'DEBIT');
 
 insert into category (id, workspace_id, parent_id, code, display_name) values
   ('00000000-0000-7000-8000-000000000402', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000401', 'GROCERIES', 'Súper');

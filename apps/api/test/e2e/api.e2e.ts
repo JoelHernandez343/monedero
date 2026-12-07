@@ -115,6 +115,20 @@ describe('November story', () => {
     assert.equal(available.balance_atoms, mxn(20_000)); // only the opening balance by then
   });
 
+  test('reports cash per date with every reserved envelope', async () => {
+    const { body } = await request('GET', '/reports/cash');
+    const salaryDay = body.find((row: { date: string }) => row.date === '2026-11-15');
+    assert.deepEqual(salaryDay, {
+      date: '2026-11-15', income: mxn(15_000), adjustments: '0', card_payments: '0',
+      available: mxn(30_000), // 20,000 - 3,000 + 15,000 - 2,000 set aside
+      envelopes: [
+        { code: 'asset:cash:test:savings', name: 'Ahorro', balance: mxn(2_000) },
+        { code: 'asset:cash:test:trip', name: 'Viaje', balance: '0' },
+      ],
+      total: mxn(32_000),
+    });
+  });
+
   test('reports November spending by category', async () => {
     const { body } = await request('GET', '/spending?month=2026-11');
     assert.deepEqual(

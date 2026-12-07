@@ -28,13 +28,13 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
       .selectFrom('ledger_entry as e')
       .innerJoin('ledger_account as a', 'a.id', 'e.ledger_account_id')
       .select((eb) => [
-        'a.id', 'a.code', 'a.account_class',
+        'a.id', 'a.code', 'a.display_name', 'a.account_class', 'a.role',
         sql<bigint>`sum(${eb.ref('e.amount_atoms')})::bigint`.as('balance_atoms'),
       ])
       .where('e.workspace_id', '=', workspaceId)
       .where('e.status', '=', 'POSTED')
       .where('e.reality', '=', 'ACTUAL')
-      .groupBy(['a.id', 'a.code', 'a.account_class'])
+      .groupBy(['a.id', 'a.code', 'a.display_name', 'a.account_class', 'a.role'])
       .orderBy('a.code');
     if (asOf) query = query.where('e.effective_date', '<=', asOf);
     const rows = await query.execute();
@@ -56,14 +56,15 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
   });
 
   // The workbook's balance sheet, computed from the ledger: one row per date with
-  // cash movements, split like the workbook's columns, plus envelope balances.
+  // cash movements, split like the workbook's columns, plus the balance of what
+  // can be spent and of every reserved envelope at the end of that date.
   app.get('/reports/cash', async (c) => {
     const entries = await db
       .selectFrom('ledger_entry as e')
       .innerJoin('ledger_account as a', 'a.id', 'e.ledger_account_id')
       .innerJoin('financial_transaction as t', 't.id', 'e.transaction_id')
       .select((eb) => [
-        'e.effective_date', 'e.amount_atoms', 'a.role', 't.transaction_type',
+        'e.effective_date', 'e.amount_atoms', 'a.role', 'a.code', 'a.display_name', 't.transaction_type',
         eb.exists(
           eb.selectFrom('ledger_entry as s')
             .innerJoin('ledger_account as sa', 'sa.id', 's.ledger_account_id')
@@ -73,33 +74,55 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
         ).as('is_salary'),
       ])
       .where('e.workspace_id', '=', workspaceId)
-      .where('a.role', 'in', ['ENVELOPE_AVAILABLE', 'ENVELOPE_SAVINGS', 'ENVELOPE_TITHING'])
+      .where('a.role', 'in', ['ENVELOPE_AVAILABLE', 'ENVELOPE_RESERVED'])
       .where('e.status', '=', 'POSTED')
       .where('e.reality', '=', 'ACTUAL')
       .orderBy('e.effective_date')
       .execute();
 
-    const balances = { available: 0n, savings: 0n, tithing: 0n };
-    return c.json([...Map.groupBy(entries, (e) => e.effective_date)].map(([date, dayEntries]) => {
-      const day = { income: 0n, adjustments: 0n, card_payments: 0n };
-      for (const entry of dayEntries) {
-        if (entry.role === 'ENVELOPE_SAVINGS') { balances.savings += entry.amount_atoms; continue; }
-        if (entry.role === 'ENVELOPE_TITHING') { balances.tithing += entry.amount_atoms; continue; }
-        balances.available += entry.amount_atoms;
-        if (entry.transaction_type === 'ENVELOPE_TRANSFER') continue; // moves between envelopes
-        if (entry.transaction_type === 'CARD_PAYMENT') day.card_payments += entry.amount_atoms;
-        else if (entry.is_salary || entry.transaction_type === 'OPENING_BALANCE') day.income += entry.amount_atoms;
-        else day.adjustments += entry.amount_atoms;
-      }
+    const sum = (values: readonly bigint[]) => values.reduce((total, value) => total + value, 0n);
+    const amounts = (rows: readonly (typeof entries)[number][]) => sum(rows.map((e) => e.amount_atoms));
+    // Every reserved envelope appears in every row, even before its first movement.
+    const envelopes = await db
+      .selectFrom('ledger_account')
+      .select(['code', 'display_name'])
+      .where('workspace_id', '=', workspaceId)
+      .where('role', '=', 'ENVELOPE_RESERVED')
+      .orderBy('code')
+      .execute();
+
+    // Changes per date, then running balances in one pass.
+    const days = [...Map.groupBy(entries, (e) => e.effective_date)].map(([date, rows]) => {
+      // Moves between envelopes are not cash coming in or going out.
+      const flows = rows.filter((e) => e.role === 'ENVELOPE_AVAILABLE' && e.transaction_type !== 'ENVELOPE_TRANSFER');
       return {
         date,
+        income: amounts(flows.filter((e) => e.is_salary || e.transaction_type === 'OPENING_BALANCE')),
+        adjustments: amounts(flows.filter((e) => !e.is_salary && !['OPENING_BALANCE', 'CARD_PAYMENT'].includes(e.transaction_type))),
+        cardPayments: amounts(flows.filter((e) => e.transaction_type === 'CARD_PAYMENT')),
+        available: amounts(rows.filter((e) => e.role === 'ENVELOPE_AVAILABLE')),
+        reserved: envelopes.map(({ code }) => amounts(rows.filter((e) => e.code === code))),
+      };
+    });
+    const balances = days.reduce<{ available: bigint; reserved: bigint[] }[]>((running, day) => {
+      const previous = running.at(-1) ?? { available: 0n, reserved: envelopes.map(() => 0n) };
+      running.push({
+        available: previous.available + day.available,
+        reserved: day.reserved.map((change, i) => previous.reserved[i]! + change),
+      });
+      return running;
+    }, []);
+
+    return c.json(days.map((day, index) => {
+      const { available, reserved } = balances[index]!;
+      return {
+        date: day.date,
         income: money(day.income),
         adjustments: money(day.adjustments),
-        card_payments: money(day.card_payments),
-        savings: money(balances.savings),
-        tithing: money(balances.tithing),
-        available: money(balances.available),
-        total: money(balances.available + balances.savings + balances.tithing),
+        card_payments: money(day.cardPayments),
+        available: money(available),
+        envelopes: envelopes.map(({ code, display_name }, i) => ({ code, name: display_name, balance: money(reserved[i]) })),
+        total: money(available + sum(reserved)),
       };
     }));
   });

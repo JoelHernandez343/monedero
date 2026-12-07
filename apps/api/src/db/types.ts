@@ -92,6 +92,7 @@ export interface LedgerAccount {
   active: Generated<boolean>;
   allows_direct_posting: Generated<boolean>;
   code: string;
+  display_name: string | null;
   financial_account_id: string | null;
   id: string;
   normal_balance: string;
