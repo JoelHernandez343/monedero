@@ -52,12 +52,14 @@ run = "node apps/api/src/node.ts"
 # --- Checks -------------------------------------------------------------------
 
 [tasks.test]
-description = "Unit tests (Bun): API and CLI"
-run = ["bun test --cwd apps/api", "bun test --cwd apps/cli"]
+description = "Unit tests (Bun): API"
+# CLI not in the repository yet: add "bun test --cwd apps/cli" back with it.
+run = ["bun test --cwd apps/api"]
 
 [tasks.typecheck]
-description = "Type-check the API (Node types only), the CLI, and their tests"
-run = ["bun run --cwd apps/api typecheck", "bun run --cwd apps/cli typecheck"]
+description = "Type-check the API (Node types only) and its tests"
+# CLI not in the repository yet: add "bun run --cwd apps/cli typecheck" back with it.
+run = ["bun run --cwd apps/api typecheck"]
 
 [tasks.check]
 description = "Fast checks without a database: portability, types, and unit tests"
