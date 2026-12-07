@@ -43,19 +43,19 @@ One-line tasks are defined in `mise.toml`; multi-line tasks are scripts in [`mis
 | --- | --- |
 | `monedero` | Interactive mode: balances, card cycles, monthly spending, MSI and fixed charges, recent transactions, and a form to record an expense |
 | `monedero import <folder> [--dry-run] [--until YYYY-MM-DD]` | Imports `balance.xlsx` (debt, balance, deferred, fixed). Each amount inside a formula becomes its own transaction, keyed by its source cell, so importing again changes nothing. Rows after `--until` (default: today) are plans and are skipped, except MSI schedules |
-| `monedero summary [--workbooks <folder>] [--all]` | API summary; with `--workbooks`, compares every card cycle (`debt!N` minus projections) and fortnight (`balance!G`, `C`, `G+C+D`) against the workbook |
+| `monedero summary [--workbooks <folder>] [--all]` | API summary; with `--workbooks`, compares every card cycle (`debt!N` minus projections) and fortnight (Left, reserved envelopes, and their total) against the workbook |
 | `monedero export [file.xlsx]` | Generates the `debt` and `balance` sheets from the API, with the workbook's formulas. Default: `out/exports/balance-<date>.xlsx` |
 
-Card definitions (names in the workbook, limits, payment window) are personal, so they live outside git in `data/cards.json`; `mise run setup` creates it from [`data/cards.example.json`](data/cards.example.json) for you to fill in. Set `MONEDERO_CARDS` to use another file.
+How the workbook maps onto Monedero is personal, so it lives outside git in `data/workbook.json`: file names in an import folder, the credit cards to import (names in the workbook, limits, payment window), and the ledger accounts its columns post to (what can be spent, reserved envelopes, receivables). `mise run setup` creates it from [`data/workbook.example.json`](data/workbook.example.json) for you to fill in. Set `MONEDERO_WORKBOOK` to use another file.
 
 ### Inputs, outputs, and personal data
 
 | Folder | Holds | Environment variable |
 | --- | --- | --- |
-| `data/` | Your inputs: `seed.sql` (your parties, bank accounts, and categories), `cards.json`, and, for example, workbook copies | `MONEDERO_DATA_DIR` |
+| `data/` | Your inputs: `seed.sql` (your parties, bank accounts, envelopes, and categories), `workbook.json`, and, for example, workbook copies | `MONEDERO_DATA_DIR` |
 | `out/` | Generated files: `exports/` from the CLI, `backups/` from `db:backup` | `MONEDERO_OUTPUT_DIR` |
 
-Both are ignored by git, except the `*.example.*` files in `data/` (copy them without `.example` to start); so are `*.xlsx`, `*.dump`, and `cards.json` anywhere in the repository. Relative paths are taken from the repository root. To keep your data somewhere else, set the variables in `mise.local.toml` (ignored by git), which mise and the CLI launcher load:
+Both are ignored by git, except the `*.example.*` files in `data/` (copy them without `.example` to start); so are `*.xlsx`, `*.dump`, and `workbook.json` anywhere in the repository. Relative paths are taken from the repository root. To keep your data somewhere else, set the variables in `mise.local.toml` (ignored by git), which mise and the CLI launcher load:
 
 ```toml
 [env]
@@ -84,8 +84,8 @@ curl localhost:3000/balances
 
 ## Workbook copies
 
-Workbook snapshots are personal data: keep them outside git, one folder per copy (for example `data/xlsx/2026-12-06/`). Each folder holds `balance.xlsx` and, later, `costco.xlsx` and `parents_balance.xlsx`; the CLI imports and compares a whole folder. They are the regression inputs for the migration: test fixtures derived from them use fictional amounts.
+Workbook snapshots are personal data: keep them outside git, one folder per copy (for example `data/xlsx/2026-12-06/`). Each folder holds the balance workbook and, later, other workbooks (`files` in `workbook.json` names them); the CLI imports and compares a whole folder. They are the regression inputs for the migration: test fixtures derived from them use fictional amounts.
 
 ## Current status
 
-The relational data model is defined in `db/`. The API posts balanced transactions and reports balances, card-cycle debt, cash per fortnight, and schedules (MSI and fixed charges). The CLI imports `balance.xlsx` and reproduces every card cycle and fortnight of the workbook to the cent. Next: importing `costco.xlsx` and `parents_balance.xlsx`, then authentication and deployment.
+The relational data model is defined in `db/`. The API posts balanced transactions and reports balances, card-cycle debt, cash per fortnight, and schedules (MSI and fixed charges). The CLI imports `balance.xlsx` and reproduces every card cycle and fortnight of the workbook to the cent. Next: importing the remaining workbooks, then authentication and deployment.

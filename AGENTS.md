@@ -11,7 +11,7 @@ Monedero is a personal finance app migrating from spreadsheet workbooks to a dou
 Everything goes through mise (`mise tasks` lists them; one-line tasks live in `mise.toml`, multi-line ones are scripts in `mise-tasks/`, where `mise-tasks/db/reset` is `db:reset`).
 
 ```sh
-mise run setup        # once: tools, bun install, git hooks (core.hooksPath .githooks), data/cards.json
+mise run setup        # once: tools, bun install, git hooks (core.hooksPath .githooks), data/ from its examples
 mise run dev          # PostgreSQL + API with watch mode on :3000 (creates the schema on first run only)
 mise run down         # stop PostgreSQL and the Podman VM
 mise run check        # fast, no database: portability, typecheck, unit tests
@@ -51,7 +51,7 @@ Single tests:
 
 ### Database (`db/`)
 
-- Double-entry ledger: a `financial_transaction` header with `ledger_entry` lines (debit positive, credit negative) that must sum to zero. Each `financial_account` (a card, a debit account) owns `ledger_account` rows; a debit account is split into envelope accounts by `role` (`ENVELOPE_AVAILABLE`, `ENVELOPE_SAVINGS`, `ENVELOPE_TITHING`), and parent accounts reject direct postings.
+- Double-entry ledger: a `financial_transaction` header with `ledger_entry` lines (debit positive, credit negative) that must sum to zero. Each `financial_account` (a card, a debit account) owns `ledger_account` rows; a debit account is split into envelope accounts by `role`: `ENVELOPE_AVAILABLE` (what can be spent) and any number of `ENVELOPE_RESERVED` (money set aside, named by `display_name`), and parent accounts reject direct postings.
 - Multi-tenant by construction: every table carries `workspace_id` and references use composite `(workspace_id, id)` foreign keys. Until authentication exists, the API serves the fixed `MONEDERO_WORKSPACE_ID`.
 - Card liability lines link to a `card_cycle`; MSI and fixed charges are `schedule` rows (with `installment_plan` / `recurring_rule`) whose `schedule_occurrence` rows are fulfilled by transactions.
 - Categories drive reports through `category_tag` (`FOOD`, `TRANSPORT`, `FIXED`, `INSTALLMENT`, `MONTHLY_SPENDING`, …), not through hardcoded category IDs.
@@ -62,8 +62,8 @@ Single tests:
 - Hono app built by `createApp(db, workspaceId)` (`src/app.ts`); `src/runtime.ts` wires config and Kysely, and both entry points share it: `src/dev.ts` (Bun) and `src/node.ts` (Node, the Lambda shape).
 - Routes are grouped by area in `src/routes/` and validate input with zod. All posting goes through `src/ledger/post-transaction.ts`, which enforces balance, postable accounts, and occurrence fulfillment, and raises `LedgerError` codes that `app.ts` maps to HTTP 409/422.
 - Every create endpoint is idempotent: transactions and schedules take an `idempotencyKey` (a repeat returns `200` with `created: false`); accounts and card cycles are matched by their natural keys. IDs are UUIDv7 generated in the application (`src/ids.ts`).
-- Reports (`src/routes/reports.ts`) rebuild the workbook's views from the ledger: `/reports/debt` (columns per card cycle from category tags, receivables as `external`) and `/reports/cash` (envelope balances per date).
+- Reports (`src/routes/reports.ts`) rebuild the workbook's views from the ledger: `/reports/debt` (columns per card cycle from category tags, receivables as `external`) and `/reports/cash` (available and every reserved envelope per date).
 
 ### CLI (`apps/cli`)
 
-A Bun + Ink client of the API; it never touches the database. `import` turns a workbook folder (`balance.xlsx`) into an idempotent plan: every additive term of a cell formula becomes its own transaction keyed by its source cell (`src/workbook/formula.ts`, `src/import/plan.ts`), then `src/import/execute.ts` posts it. `summary --workbooks` compares API reports with the workbook cell by cell. Card definitions are read from `<data>/cards.json` and file locations from `src/paths.ts`. The bin launcher (`apps/cli/bin/monedero`) loads the project's mise environment without changing the working directory, so relative paths resolve from where it is called.
+A Bun + Ink client of the API; it never touches the database. `import` turns a workbook folder (`balance.xlsx`) into an idempotent plan: every additive term of a cell formula becomes its own transaction keyed by its source cell (`src/workbook/formula.ts`, `src/import/plan.ts`), then `src/import/execute.ts` posts it. `summary --workbooks` compares API reports with the workbook cell by cell. Everything personal about the workbook (file names, cards, the ledger accounts its columns post to) comes from `<data>/workbook.json` (`src/import/config.ts`), so the code holds no real names; folder locations come from `src/paths.ts`. The bin launcher (`apps/cli/bin/monedero`) loads the project's mise environment without changing the working directory, so relative paths resolve from where it is called.

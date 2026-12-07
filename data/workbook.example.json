@@ -1,0 +1,16 @@
+{
+  "files": {
+    "balance": "balance.xlsx",
+    "pending": ["purchases.xlsx"]
+  },
+  "cards": [
+    { "name": "Tarjeta A", "limitMxn": 10000, "paymentWindowDays": 20, "workbookNames": ["A"] },
+    { "name": "Tarjeta B", "limitMxn": 20000, "paymentWindowDays": 20, "workbookNames": ["B", "Tarjeta B"] }
+  ],
+  "accounts": {
+    "available": "asset:cash:debit:available",
+    "envelopes": { "C": "asset:cash:debit:savings", "D": "asset:cash:debit:reserve" },
+    "receivable": "asset:receivable:sam"
+  },
+  "sharedWith": "Sam"
+}

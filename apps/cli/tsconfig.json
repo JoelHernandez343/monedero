@@ -1,0 +1,10 @@
+{
+  // The CLI runs only on Bun (it is a local tool, never deployed), so Bun types
+  // are allowed here, unlike apps/api.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "types": ["bun", "node"]
+  },
+  "include": ["src", "test"]
+}

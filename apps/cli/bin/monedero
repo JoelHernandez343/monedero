@@ -1,0 +1,16 @@
+#!/bin/sh
+# Launcher for the Monedero CLI. Works from any directory and through symlinks
+# (e.g. `ln -s "$PWD/apps/cli/bin/monedero" ~/.local/bin/monedero`).
+set -e
+
+ROOT="$(cd "$(dirname "$(realpath "$0")")/.." && pwd)"
+ENTRY="$ROOT/src/main.ts"
+
+# Load the project's tools and environment (mise.toml and mise.local.toml, e.g.
+# MONEDERO_DATA_DIR) regardless of the current directory. Only the
+# environment: running through `mise -C` would also move the CLI into $ROOT,
+# and relative paths like `import path/to/folder` would break.
+if command -v mise >/dev/null 2>&1; then
+  eval "$(mise -C "$ROOT" env -s bash 2>/dev/null)" || true
+fi
+exec bun "$ENTRY" "$@"

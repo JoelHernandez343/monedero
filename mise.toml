@@ -15,7 +15,7 @@ DATABASE_URL = "postgres://monedero:monedero@localhost:5432/monedero"
 # Fixed workspace from db/seed.sql until authentication exists.
 MONEDERO_WORKSPACE_ID = "00000000-0000-7000-8000-000000000001"
 PORT = "3000"
-# CLI inputs (cards.json) and outputs (exports/, backups/). Relative to the repo
+# CLI inputs (seed.sql, workbook.json) and outputs (exports/, backups/). Relative to the repo
 # root; override them in mise.local.toml (not in git) to keep data elsewhere.
 MONEDERO_DATA_DIR = "data"
 MONEDERO_OUTPUT_DIR = "out"
@@ -52,14 +52,12 @@ run = "node apps/api/src/node.ts"
 # --- Checks -------------------------------------------------------------------
 
 [tasks.test]
-description = "Unit tests (Bun): API"
-# CLI not in the repository yet: add "bun test --cwd apps/cli" back with it.
-run = ["bun test --cwd apps/api"]
+description = "Unit tests (Bun): API and CLI"
+run = ["bun test --cwd apps/api", "bun test --cwd apps/cli"]
 
 [tasks.typecheck]
-description = "Type-check the API (Node types only) and its tests"
-# CLI not in the repository yet: add "bun run --cwd apps/cli typecheck" back with it.
-run = ["bun run --cwd apps/api typecheck"]
+description = "Type-check the API (Node types only), the CLI, and their tests"
+run = ["bun run --cwd apps/api typecheck", "bun run --cwd apps/cli typecheck"]
 
 [tasks.check]
 description = "Fast checks without a database: portability, types, and unit tests"

@@ -2,8 +2,8 @@
 -- yours: `mise run db:reset` loads it right after db/seed.sql, into your
 -- database only. IDs continue db/seed.sql's numbering (see its header).
 --
--- Note: the workbook importer (`monedero import`) still expects the codes of
--- its source workbook for cash and receivables; adjust them here to match.
+-- The workbook importer finds these accounts by code through
+-- data/workbook.example.json (accounts); keep both files in step.
 
 update workspace set name = 'Mis finanzas' where id = '00000000-0000-7000-8000-000000000001';
 update party set display_name = 'Alex' where id = '00000000-0000-7000-8000-000000000101';
