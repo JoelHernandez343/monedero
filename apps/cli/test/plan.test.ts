@@ -25,7 +25,7 @@ const workbook: BalanceWorkbook = {
   deferred: [{ row: 2, periods: 3, start: '2026-01-01', concept: 'TV', account: 'A', status: 'ongoing', amount: 900, perPeriod: 300 }],
   fixed: [
     { row: 2, concept: 'Streaming', card: 'A', amount: 299, day: 12, shared: 149.5, status: 'ongoing', autoPay: true },
-    { row: 3, concept: 'YouTube', card: 'Tarjeta ajena', amount: 319, day: 9, shared: null, status: 'ongoing', autoPay: false },
+    { row: 3, concept: 'YouTube', card: 'Someone else\'s card', amount: 319, day: 9, shared: null, status: 'ongoing', autoPay: false },
   ],
   balance: [
     {
@@ -54,8 +54,8 @@ const amountOn = (tx: PlanTransaction | undefined, code: string) =>
 
 describe('planBalanceImport', () => {
   test('creates the card and its cycles from the debt rows', () => {
-    expect(plan.cards.map((c) => [c.name, c.closingDay])).toEqual([['Tarjeta A', 5]]);
-    expect(plan.cycles[0]).toEqual({ card: 'Tarjeta A', startsOn: '2025-12-06', closesOn: '2026-01-05', dueOn: '2026-01-25' });
+    expect(plan.cards.map((c) => [c.name, c.closingDay])).toEqual([['Card A', 5]]);
+    expect(plan.cycles[0]).toEqual({ card: 'Card A', startsOn: '2025-12-06', closesOn: '2026-01-05', dueOn: '2026-01-25' });
     expect(plan.cycles[1]!.startsOn).toBe('2026-01-06');
   });
 
@@ -81,7 +81,7 @@ describe('planBalanceImport', () => {
 
   test('links a card payment to the cycle the formula references', () => {
     const payment = byKey('balance!F2#1')!;
-    expect(payment.lines[0]).toEqual({ account: { card: 'Tarjeta A' }, amountAtoms: 4_305_000n, cycle: { card: 'Tarjeta A', closesOn: '2026-01-05' } });
+    expect(payment.lines[0]).toEqual({ account: { card: 'Card A' }, amountAtoms: 4_305_000n, cycle: { card: 'Card A', closesOn: '2026-01-05' } });
   });
 
   test('posts literal amounts in the debit formula as income and carries the rest', () => {

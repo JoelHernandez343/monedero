@@ -1,10 +1,10 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { executePlan, type ImportProgress, type ImportResult } from '../import/execute.ts';
-import { workbookConfig } from '../import/config.ts';
-import { planBalanceImport, type ImportPlan } from '../import/plan.ts';
-import { formatAtoms } from '../money.ts';
-import { readBalanceWorkbook } from '../workbook/balance-workbook.ts';
+import { executePlan, type ImportProgress, type ImportResult } from '../../import/execute.ts';
+import { workbookConfig } from '../../import/config.ts';
+import { planBalanceImport, type ImportPlan } from '../../import/plan.ts';
+import { formatAtoms } from '../../money.ts';
+import { readBalanceWorkbook } from '../../workbook/balance-workbook.ts';
 
 /** Finds `name` in `dir`, ignoring case. */
 export function findWorkbook(dir: string, name: string): string | undefined {
@@ -89,29 +89,29 @@ export function renderImport(report: ImportReport): string {
   const { plan, result } = report;
   const lines = [
     '',
-    `${report.workbook} hasta ${report.until}:`,
-    `  Tarjetas         ${plan.cards.length}  (${plan.cards.join(', ')})`,
-    `  Ciclos           ${plan.cycles}`,
-    `  MSI              ${plan.installmentPlans} planes, ${plan.linkedInstallments} mensualidades ligadas a un plan`,
-    `  Cargos fijos     ${plan.fixedCharges}  (${plan.skipped.otherPeoplesFixedCharges} de otras personas omitidos)`,
-    `  Transacciones    ${plan.transactions}`,
+    `${report.workbook} up to ${report.until}:`,
+    `  Cards            ${plan.cards.length}  (${plan.cards.join(', ')})`,
+    `  Cycles           ${plan.cycles}`,
+    `  MSI              ${plan.installmentPlans} plans, ${plan.linkedInstallments} installments linked to a plan`,
+    `  Fixed charges    ${plan.fixedCharges}  (${plan.skipped.otherPeoplesFixedCharges} of other people skipped)`,
+    `  Transactions     ${plan.transactions}`,
     ...Object.entries(plan.transactionsByType).map(([type, count]) => `    ${type.padEnd(18)} ${String(count).padStart(5)}`),
-    `  Omitidas (futuras, después de la fecha de corte): ${plan.skipped.futureDebtRows} filas de debt, ${plan.skipped.futureBalanceRows} quincenas`,
+    `  Skipped (after the cutoff date, so plans): ${plan.skipped.futureDebtRows} debt rows, ${plan.skipped.futureBalanceRows} fortnights`,
     ...(plan.warnings.length > 0
-      ? ['', `  Avisos (${plan.warnings.length}):`, ...plan.warnings.map((w) => `    ${w.address.padEnd(14)} ${w.message}`)]
+      ? ['', `  Warnings (${plan.warnings.length}):`, ...plan.warnings.map((w) => `    ${w.address.padEnd(14)} ${w.message}`)]
       : []),
-    ...(report.pendingWorkbooks.length > 0 ? ['', `  ${report.pendingWorkbooks.join(' y ')}: se importarán en la siguiente vuelta.`] : []),
+    ...(report.pendingWorkbooks.length > 0 ? ['', `  ${report.pendingWorkbooks.join(' and ')}: not imported yet (a later importer will read them).`] : []),
     '',
-    `  Movimiento total: ${formatAtoms(plan.movementAtoms)}`,
+    `  Total movement: ${formatAtoms(plan.movementAtoms)}`,
     '',
   ];
-  if (!result) return [...lines, '--dry-run: no se envió nada a la API.', ''].join('\n');
+  if (!result) return [...lines, '--dry-run: nothing was sent to the API.', ''].join('\n');
   const kinds = ['cards', 'cycles', 'schedules', 'transactions'] as const;
   return [
     ...lines,
-    ...kinds.map((kind) => `  ${kind.padEnd(13)} ${String(result.created[kind]).padStart(5)} nuevos, ${String(result.existing[kind]).padStart(5)} ya existían`),
+    ...kinds.map((kind) => `  ${kind.padEnd(13)} ${String(result.created[kind]).padStart(5)} new, ${String(result.existing[kind]).padStart(5)} already there`),
     ...(result.failures.length > 0
-      ? ['', `  ${result.failures.length} transacciones fallaron:`, ...result.failures.slice(0, 20).map((f) => `    ${f.key}: ${f.message}`)]
+      ? ['', `  ${result.failures.length} transactions failed:`, ...result.failures.slice(0, 20).map((f) => `    ${f.key}: ${f.message}`)]
       : []),
     '',
   ].join('\n');

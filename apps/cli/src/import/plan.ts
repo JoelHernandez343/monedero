@@ -65,10 +65,10 @@ export interface ImportPlan {
 const SOURCE = 'workbook:balance';
 
 const DEBT_COLUMNS: Record<Exclude<DebtInputColumn, 'F' | 'H' | 'M'>, { label: string; category: string }> = {
-  C: { label: 'Gasto general', category: 'GENERAL' },
-  D: { label: 'Transporte', category: 'TRANSPORT' },
-  E: { label: 'Comida', category: 'FOOD' },
-  G: { label: 'Cargo fijo', category: 'FIXED' },
+  C: { label: 'General spending', category: 'GENERAL' },
+  D: { label: 'Transport', category: 'TRANSPORT' },
+  E: { label: 'Food', category: 'FOOD' },
+  G: { label: 'Fixed charge', category: 'FIXED' },
 };
 
 const ACCOUNT = {
@@ -176,7 +176,7 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
   for (const row of [...debtRows].sort((a, b) => a.period.localeCompare(b.period) || a.row - b.row)) {
     const cycle = { card: row.card, closesOn: row.period };
     const card = { card: row.card };
-    const where = `${row.card} · corte ${row.period}`;
+    const where = `${row.card} · closes ${row.period}`;
 
     for (const [column, { label, category }] of Object.entries(DEBT_COLUMNS) as [keyof typeof DEBT_COLUMNS, { label: string; category: string }][]) {
       const cell = row.cells[column];
@@ -185,7 +185,7 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
         key: `${SOURCE}:${cell.address}#${i + 1}`,
         type: 'PURCHASE',
         effectiveDate: row.period,
-        description: `${label} importado · ${where} · ${termLabel(cell.address, i, terms.length, term)}`,
+        description: `${label}, imported · ${where} · ${termLabel(cell.address, i, terms.length, term)}`,
         lines: [
           { account: ACCOUNT.expense, amountAtoms: term.atoms, category },
           { account: card, amountAtoms: -term.atoms, cycle },
@@ -199,7 +199,7 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
       key: `${SOURCE}:${external.address}#${i + 1}`,
       type: 'PURCHASE',
       effectiveDate: row.period,
-      description: `Compra por cobrar importada · ${where} · ${termLabel(external.address, i, externalTerms.length, term)}`,
+      description: `Purchase owed to you, imported · ${where} · ${termLabel(external.address, i, externalTerms.length, term)}`,
       lines: [
         { account: { code: accounts.receivable }, amountAtoms: term.atoms },
         { account: card, amountAtoms: -term.atoms, cycle },
@@ -227,7 +227,7 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
         effectiveDate: row.period,
         description: plan
           ? `MSI ${plan.concept}${fulfills ? ` (${fulfills.sequenceNo}/${plan.periods})` : ''} · ${where}`
-          : `MSI importado · ${where} · ${termLabel(deferred.address, i, deferredTerms.length, term)}`,
+          : `MSI, imported · ${where} · ${termLabel(deferred.address, i, deferredTerms.length, term)}`,
         lines: [
           { account: ACCOUNT.expense, amountAtoms: term.atoms, category: 'MSI' },
           { account: card, amountAtoms: -term.atoms, cycle },
@@ -242,7 +242,7 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
       key: `${SOURCE}:${prepaid.address}#${i + 1}`,
       type: 'CORRECTION',
       effectiveDate: row.period,
-      description: `Prepago o corrección importada · ${where} · ${termLabel(prepaid.address, i, prepaidTerms.length, term)}`,
+      description: `Prepayment or correction, imported · ${where} · ${termLabel(prepaid.address, i, prepaidTerms.length, term)}`,
       // prepaid is subtracted from the subtotal: a positive amount reduces the card debt.
       lines: [
         { account: card, amountAtoms: term.atoms, cycle },
@@ -317,7 +317,7 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
     const atomsOf = (cell: CellInput) => (cell.value === null ? 0n : numberToAtoms(cell.value));
     const at = row.date;
     const tx = (key: string, type: PlanTransaction['type'], description: string, lines: PlanLine[]) =>
-      transactions.push({ key: `${SOURCE}:${key}`, type, effectiveDate: at, description: `${description} · quincena ${at}`, lines });
+      transactions.push({ key: `${SOURCE}:${key}`, type, effectiveDate: at, description: `${description} · fortnight ${at}`, lines });
     const cash = (key: string, atoms: bigint, description: string, inflow: LedgerRef) => {
       if (atoms > 0n) tx(key, 'INCOME', description, [{ account: available, amountAtoms: atoms }, { account: inflow, amountAtoms: -atoms }]);
       else if (atoms < 0n) tx(key, 'CASH_EXPENSE', description, [{ account: ACCOUNT.expense, amountAtoms: -atoms, category: 'ADJUSTMENT' }, { account: available, amountAtoms: atoms }]);
@@ -326,7 +326,7 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
     // B: debit = previous envelopes + left, plus this fortnight's income.
     if (!previous) {
       const opening = atomsOf(B);
-      tx(`${B.address}`, 'OPENING_BALANCE', 'Saldo inicial importado', [
+      tx(`${B.address}`, 'OPENING_BALANCE', 'Opening balance, imported', [
         { account: available, amountAtoms: opening }, { account: ACCOUNT.opening, amountAtoms: -opening },
       ]);
     } else {
@@ -335,18 +335,18 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
       const carryTerms = terms.filter((term) => term.refs.length > 0);
       if (B.formula && carryTerms.length > 0) {
         terms.filter((term) => term.refs.length === 0).forEach((term, i) =>
-          cash(`${B.address}#${i + 1}`, term.atoms, `Ingreso importado (${B.address}: ${term.text})`, ACCOUNT.salary));
+          cash(`${B.address}#${i + 1}`, term.atoms, `Income, imported (${B.address}: ${term.text})`, ACCOUNT.salary));
         const carry = carryTerms.reduce((sum, term) => sum + term.atoms, 0n);
         if (carry !== expectedCarry) {
           warnings.push({ address: B.address, message: `Carries ${carry} atoms forward, not the previous saving & left ${expectedCarry}; difference posted as a correction` });
           const difference = carry - expectedCarry;
-          tx(`${B.address}#carry`, 'CORRECTION', `Diferencia de arrastre en ${B.address}`, [
+          tx(`${B.address}#carry`, 'CORRECTION', `Carry-forward difference in ${B.address}`, [
             { account: available, amountAtoms: difference }, { account: ACCOUNT.clearing, amountAtoms: -difference },
           ]);
         }
       } else {
         // A typed value (or a formula without references): income is the difference.
-        cash(`${B.address}#derived`, atomsOf(B) - expectedCarry, `Ingreso derivado (${B.address} menos lo arrastrado)`, ACCOUNT.salary);
+        cash(`${B.address}#derived`, atomsOf(B) - expectedCarry, `Derived income (${B.address} minus the carry-forward)`, ACCOUNT.salary);
       }
     }
 
@@ -361,7 +361,7 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
         warnings.push({ address: cell.address, message: `Column ${column} has no envelope in the workbook configuration; change not imported` });
         return;
       }
-      tx(cell.address, 'ENVELOPE_TRANSFER', `${change > 0n ? 'Apartar en' : 'Sacar de'} ${code}`, [
+      tx(cell.address, 'ENVELOPE_TRANSFER', `${change > 0n ? 'Set aside in' : 'Take out of'} ${code}`, [
         { account: { code }, amountAtoms: change }, { account: available, amountAtoms: -change },
       ]);
     });
@@ -369,7 +369,7 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
     // E: adjustments, one transaction per amount.
     const adjustments = cellTerms(E, workbook.resolve, warnings);
     adjustments.forEach((term, i) =>
-      cash(`${E.address}#${i + 1}`, term.atoms, `Ajuste importado (${termLabel(E.address, i, adjustments.length, term)})`, ACCOUNT.otherIncome));
+      cash(`${E.address}#${i + 1}`, term.atoms, `Adjustment, imported (${termLabel(E.address, i, adjustments.length, term)})`, ACCOUNT.otherIncome));
 
     // F: card payments, linked to the debt row each term references.
     const payments = cellTerms(F, workbook.resolve, warnings);
@@ -379,7 +379,7 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
         warnings.push({ address: F.address, message: `Payment "${term.text}" is not linked to an imported card cycle; posted against the clearing account` });
       }
       const paid = -term.atoms; // payments are negative in the workbook
-      tx(`${F.address}#${i + 1}`, 'CARD_PAYMENT', debtRow ? `Pago ${debtRow.card} · corte ${debtRow.period}` : `Pago de tarjeta sin ligar (${F.address})`, [
+      tx(`${F.address}#${i + 1}`, 'CARD_PAYMENT', debtRow ? `Payment to ${debtRow.card} · closes ${debtRow.period}` : `Unlinked card payment (${F.address})`, [
         debtRow
           ? { account: { card: debtRow.card }, amountAtoms: paid, cycle: { card: debtRow.card, closesOn: debtRow.period } }
           : { account: ACCOUNT.clearing, amountAtoms: paid },

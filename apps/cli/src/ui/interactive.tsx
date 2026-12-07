@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Box, Text, render, useApp, useInput } from 'ink';
-import { api, apiUrl, type Account } from '../api.ts';
+import { api, apiUrl } from '../api.ts';
+import { expenseAccounts, expenseCategories, recordExpense } from '../expenses.ts';
 import { addMonths, today } from '../dates.ts';
 import { formatAtoms, parseAmountToAtoms } from '../money.ts';
 import { Table } from './table.tsx';
@@ -9,12 +10,12 @@ import { Table } from './table.tsx';
 type View = 'menu' | 'balances' | 'cards' | 'spending' | 'schedules' | 'transactions' | 'expense';
 
 const MENU: { view: Exclude<View, 'menu'>; label: string; hint: string }[] = [
-  { view: 'balances', label: 'Saldos', hint: 'Débito con sus sobres, deuda de tarjetas y lo que te deben' },
-  { view: 'cards', label: 'Tarjetas', hint: 'Ciclos de cada tarjeta: deuda, pagos y pendiente' },
-  { view: 'spending', label: 'Gasto del mes', hint: 'Por categoría; ←→ cambia de mes' },
-  { view: 'schedules', label: 'MSI y cargos fijos', hint: 'Planes activos y lo que falta pagar' },
-  { view: 'transactions', label: 'Últimos movimientos', hint: 'Las 20 transacciones más recientes' },
-  { view: 'expense', label: 'Registrar gasto', hint: 'Un gasto con débito o tarjeta' },
+  { view: 'balances', label: 'Balances', hint: 'Cash with its envelopes, card debt, and what you are owed' },
+  { view: 'cards', label: 'Cards', hint: 'Cycles of each card: debt, payments, and pending' },
+  { view: 'spending', label: 'Monthly spending', hint: 'By category; ←→ changes the month' },
+  { view: 'schedules', label: 'MSI and fixed charges', hint: 'Active plans and what is left to pay' },
+  { view: 'transactions', label: 'Latest transactions', hint: 'The 20 most recent transactions' },
+  { view: 'expense', label: 'Record an expense', hint: 'Paid with a card or cash' },
 ];
 
 /** Loads data for a view; `reload` changes when the view must fetch again. */
@@ -31,7 +32,7 @@ function useApi<T>(load: () => Promise<T>, deps: unknown[]): { data?: T; error?:
 
 function Loading({ error, children }: { error?: string | undefined; children?: ReactNode }) {
   if (error) return <Text color="red">{`Error: ${error}`}</Text>;
-  return children ? <>{children}</> : <Text dimColor>Cargando…</Text>;
+  return children ? <>{children}</> : <Text dimColor>Loading…</Text>;
 }
 
 function Footer({ keys }: { keys: string }) {
@@ -50,7 +51,7 @@ function Menu({ index }: { index: number }) {
           {i === index && <Text dimColor>{item.hint}</Text>}
         </Box>
       ))}
-      <Footer keys="↑↓ elegir · enter abrir · q salir" />
+      <Footer keys="↑↓ choose · enter open · q quit" />
     </Box>
   );
 }
@@ -61,11 +62,11 @@ function Balances() {
   return (
     <Loading error={error}>
       {data && (
-        <Table title="SALDOS" rows={rows} columns={[
-          { header: 'Cuenta', width: 30, value: (b) => b.code },
+        <Table title="BALANCES" rows={rows} columns={[
+          { header: 'Account', width: 30, value: (b) => b.display_name ?? b.code },
           // Liabilities are credit-normal: show card debt as a positive amount owed.
-          { header: 'Saldo', width: 16, align: 'right', value: (b) => formatAtoms(b.code.startsWith('liability') ? -BigInt(b.balance_atoms) : BigInt(b.balance_atoms)) },
-          { header: '', width: 12, value: (b) => (b.code.startsWith('liability') ? 'deuda' : b.code.includes('receivable') ? 'te deben' : '') },
+          { header: 'Balance', width: 16, align: 'right', value: (b) => formatAtoms(b.code.startsWith('liability') ? -BigInt(b.balance_atoms) : BigInt(b.balance_atoms)) },
+          { header: '', width: 12, value: (b) => (b.code.startsWith('liability') ? 'owed' : b.code.includes('receivable') ? 'owed to you' : '') },
         ]} />
       )}
     </Loading>
@@ -87,16 +88,16 @@ function Cards({ index }: { index: number }) {
               <Text key={c.id} {...(c.id === card?.id ? { color: 'cyan', bold: true } : { dimColor: true })}>{` ${c.stable_name} `}</Text>
             ))}
           </Text>
-          {card && <Text dimColor>{`Límite ${card.credit_limit_atoms ? formatAtoms(card.credit_limit_atoms) : '—'} · corte día ${card.closing_day ?? '—'}`}</Text>}
-          <Table title="ÚLTIMOS 12 CICLOS" rows={cycles} columns={[
-            { header: 'Corte', width: 10, value: (r) => r.closes_on },
-            { header: 'Gasto', width: 12, align: 'right', value: (r) => formatAtoms(r.monthly_spending) },
+          {card && <Text dimColor>{`Limit ${card.credit_limit_atoms ? formatAtoms(card.credit_limit_atoms) : '—'} · closes on day ${card.closing_day ?? '—'}`}</Text>}
+          <Table title="LAST 12 CYCLES" rows={cycles} columns={[
+            { header: 'Closes', width: 10, value: (r) => r.closes_on },
+            { header: 'Spending', width: 12, align: 'right', value: (r) => formatAtoms(r.monthly_spending) },
             { header: 'MSI', width: 11, align: 'right', value: (r) => formatAtoms(r.deferred) },
-            { header: 'Fijos', width: 10, align: 'right', value: (r) => formatAtoms(r.fixed) },
-            { header: 'Por cobrar', width: 10, align: 'right', value: (r) => formatAtoms(r.external) },
-            { header: 'Deuda', width: 12, align: 'right', value: (r) => formatAtoms(r.subtotal_debt) },
-            { header: 'Pagado', width: 12, align: 'right', value: (r) => formatAtoms(r.payments) },
-            { header: 'Pendiente', width: 12, align: 'right', value: (r) => formatAtoms(r.pending),
+            { header: 'Fixed', width: 10, align: 'right', value: (r) => formatAtoms(r.fixed) },
+            { header: 'Owed to you', width: 11, align: 'right', value: (r) => formatAtoms(r.external) },
+            { header: 'Debt', width: 12, align: 'right', value: (r) => formatAtoms(r.subtotal_debt) },
+            { header: 'Paid', width: 12, align: 'right', value: (r) => formatAtoms(r.payments) },
+            { header: 'Pending', width: 12, align: 'right', value: (r) => formatAtoms(r.pending),
               color: (r) => (BigInt(r.pending) >= 100n ? 'yellow' : BigInt(r.pending) <= -100n ? 'magenta' : 'green') },
           ]} />
         </Box>
@@ -112,9 +113,9 @@ function SpendingView({ month }: { month: string }) {
     <Loading error={error}>
       {data && (
         <Box flexDirection="column">
-          <Table title={`GASTO DE ${month}`} rows={data} empty="Sin gastos este mes" columns={[
-            { header: 'Categoría', width: 24, value: (r) => r.display_name ?? 'Sin categoría' },
-            { header: 'Gasto', width: 14, align: 'right', value: (r) => formatAtoms(r.spent_atoms) },
+          <Table title={`SPENDING IN ${month}`} rows={data} empty="No spending this month" columns={[
+            { header: 'Category', width: 24, value: (r) => r.display_name ?? 'No category' },
+            { header: 'Spent', width: 14, align: 'right', value: (r) => formatAtoms(r.spent_atoms) },
             { header: '%', width: 6, align: 'right', value: (r) => (total === 0n ? '' : `${(BigInt(r.spent_atoms) * 100n / total).toString()}%`) },
           ]} />
           <Text bold>{`${'Total'.padEnd(24)}  ${formatAtoms(total).padStart(14)}`}</Text>
@@ -132,17 +133,17 @@ function Schedules() {
     <Loading error={error}>
       {data && (
         <Box flexDirection="column">
-          <Table title="MSI CON MENSUALIDADES PENDIENTES" rows={msi} empty="Ninguno" columns={[
-            { header: 'Concepto', width: 26, value: (s) => s.concept },
-            { header: 'Tarjeta', width: 16, value: (s) => s.account },
-            { header: 'Pagadas', width: 8, align: 'right', value: (s) => `${s.fulfilled}/${s.fulfilled + s.pending}` },
-            { header: 'Falta', width: 12, align: 'right', value: (s) => formatAtoms(s.pending_atoms) },
-            { header: 'Próxima', width: 10, value: (s) => s.next_due_on ?? '—' },
+          <Table title="MSI WITH INSTALLMENTS TO PAY" rows={msi} empty="None" columns={[
+            { header: 'Concept', width: 26, value: (s) => s.concept },
+            { header: 'Card', width: 16, value: (s) => s.account },
+            { header: 'Paid', width: 8, align: 'right', value: (s) => `${s.fulfilled}/${s.fulfilled + s.pending}` },
+            { header: 'Left to pay', width: 12, align: 'right', value: (s) => formatAtoms(s.pending_atoms) },
+            { header: 'Next', width: 10, value: (s) => s.next_due_on ?? '—' },
           ]} />
-          <Table title="CARGOS FIJOS ACTIVOS" rows={fixed} empty="Ninguno" columns={[
-            { header: 'Concepto', width: 26, value: (s) => s.concept },
-            { header: 'Tarjeta', width: 16, value: (s) => s.account },
-            { header: 'Monto', width: 12, align: 'right', value: (s) => formatAtoms(s.expected_amount_atoms ?? '0') },
+          <Table title="ACTIVE FIXED CHARGES" rows={fixed} empty="None" columns={[
+            { header: 'Concept', width: 26, value: (s) => s.concept },
+            { header: 'Card', width: 16, value: (s) => s.account },
+            { header: 'Amount', width: 12, align: 'right', value: (s) => formatAtoms(s.expected_amount_atoms ?? '0') },
           ]} />
         </Box>
       )}
@@ -155,11 +156,11 @@ function Transactions() {
   return (
     <Loading error={error}>
       {data && (
-        <Table title="ÚLTIMOS MOVIMIENTOS" rows={data} columns={[
-          { header: 'Fecha', width: 10, value: (t) => t.effective_date },
-          { header: 'Tipo', width: 17, value: (t) => t.transaction_type },
-          { header: 'Monto', width: 13, align: 'right', value: (t) => formatAtoms(t.amount_atoms) },
-          { header: 'Descripción', width: 60, value: (t) => t.description },
+        <Table title="LATEST TRANSACTIONS" rows={data} columns={[
+          { header: 'Date', width: 10, value: (t) => t.effective_date },
+          { header: 'Type', width: 17, value: (t) => t.transaction_type },
+          { header: 'Amount', width: 13, align: 'right', value: (t) => formatAtoms(t.amount_atoms) },
+          { header: 'Description', width: 60, value: (t) => t.description },
         ]} />
       )}
     </Loading>
@@ -170,13 +171,13 @@ function Transactions() {
 
 type Field = 'description' | 'amount' | 'account' | 'category' | 'date';
 const FIELDS: Field[] = ['description', 'amount', 'account', 'category', 'date'];
-const LABELS: Record<Field, string> = { description: 'Descripción', amount: 'Monto', account: 'Cuenta', category: 'Categoría', date: 'Fecha' };
+const LABELS: Record<Field, string> = { description: 'Description', amount: 'Amount', account: 'Account', category: 'Category', date: 'Date' };
 
-interface Option { id: string; label: string; account?: Account }
+interface Option { id: string; label: string }
 
 function ExpenseForm({ onDone }: { onDone: (message: string) => void }) {
-  const accounts = useApi(() => api.accounts(), []);
-  const categories = useApi(() => api.categories(), []);
+  const accounts = useApi(() => expenseAccounts(), []);
+  const categories = useApi(() => expenseCategories(), []);
   const [values, setValues] = useState({ description: '', amount: '', date: today() });
   const [accountIndex, setAccountIndex] = useState(0);
   const [categoryIndex, setCategoryIndex] = useState(0);
@@ -185,36 +186,23 @@ function ExpenseForm({ onDone }: { onDone: (message: string) => void }) {
   // One key per form, so retrying a failed save can never record the expense twice.
   const [idempotencyKey] = useState(() => `cli:${randomUUID()}`);
 
-  const accountOptions: Option[] = (accounts.data ?? [])
-    .filter((a) => a.ledger_account_id && (a.account_type === 'CREDIT_CARD' || a.role === 'ENVELOPE_AVAILABLE'))
-    .map((a) => ({ id: a.ledger_account_id!, label: a.account_type === 'CREDIT_CARD' ? a.stable_name : `${a.stable_name} (disponible)`, account: a }));
-  const categoryOptions: Option[] = (categories.data ?? [])
-    .filter((c) => !['MSI', 'ADJUSTMENT'].includes(c.code))
-    .map((c) => ({ id: c.id, label: c.display_name }));
+  const accountOptions: Option[] = (accounts.data ?? []).map((a) => ({ id: a.ledgerAccountId, label: a.label }));
+  const categoryOptions: Option[] = (categories.data ?? []).map((c) => ({ id: c.id, label: c.display_name }));
   const amountAtoms = parseAmountToAtoms(values.amount);
-  const validDate = /^\d{4}-\d{2}-\d{2}$/.test(values.date);
+  const validDate = /^\d{4}-\d{2}-\d{2}$/.test(values.date) && new Date(`${values.date}T00:00:00Z`).toISOString().startsWith(values.date);
 
   const save = async () => {
-    const account = accountOptions[accountIndex];
+    const account = accounts.data?.[accountIndex];
     const category = categoryOptions[categoryIndex];
     if (!values.description.trim() || !amountAtoms || amountAtoms <= 0n || !account || !category || !validDate) {
-      return setStatus({ error: 'Completa todos los campos con un monto positivo y una fecha AAAA-MM-DD' });
+      return setStatus({ error: 'Fill in every field, with a positive amount and a real YYYY-MM-DD date' });
     }
     setStatus({ saving: true });
     try {
-      // The API puts a card charge in the cycle of its date.
-      const isCard = account.account?.account_type === 'CREDIT_CARD';
-      await api.postTransaction({
-        type: isCard ? 'PURCHASE' : 'CASH_EXPENSE',
-        effectiveDate: values.date,
-        description: values.description.trim(),
-        idempotencyKey,
-        entries: [
-          { ledgerAccountId: await expenseAccountId(), amountAtoms: String(amountAtoms), categoryId: category.id },
-          { ledgerAccountId: account.id, amountAtoms: String(-amountAtoms) },
-        ],
+      await recordExpense({
+        description: values.description.trim(), amountAtoms, account, categoryId: category.id, date: values.date, idempotencyKey,
       });
-      onDone(`Registrado: ${values.description.trim()} por ${formatAtoms(amountAtoms)} en ${account.label}`);
+      onDone(`Recorded: ${values.description.trim()}, ${formatAtoms(amountAtoms)} on ${account.label}`);
     } catch (error) {
       setStatus({ error: (error as Error).message });
     }
@@ -259,35 +247,21 @@ function ExpenseForm({ onDone }: { onDone: (message: string) => void }) {
     <Loading error={accounts.error ?? categories.error}>
       {accounts.data && categories.data && (
         <Box flexDirection="column">
-          <Text bold color="cyan">REGISTRAR GASTO</Text>
+          <Text bold color="cyan">RECORD AN EXPENSE</Text>
           <Box flexDirection="column" marginTop={1}>
             {row('description', text('description'))}
-            {row('amount', <Text>{text('amount')}{amountAtoms !== undefined && /[+-]/.test(values.amount.slice(1)) && <Text dimColor>{`  = ${formatAtoms(amountAtoms)}`}</Text>}{values.amount && amountAtoms === undefined && <Text color="red">  monto inválido</Text>}</Text>)}
+            {row('amount', <Text>{text('amount')}{amountAtoms !== undefined && /[+-]/.test(values.amount.slice(1)) && <Text dimColor>{`  = ${formatAtoms(amountAtoms)}`}</Text>}{values.amount && amountAtoms === undefined && <Text color="red">  invalid amount</Text>}</Text>)}
             {row('account', select(accountOptions, accountIndex, 'account'))}
             {row('category', select(categoryOptions, categoryIndex, 'category'))}
             {row('date', text('date'))}
           </Box>
-          {status.saving && <Text color="yellow">Guardando…</Text>}
+          {status.saving && <Text color="yellow">Saving…</Text>}
           {status.error && <Text color="red">{status.error}</Text>}
-          <Footer keys="↑↓/tab campo · ←→ opción · sumas: 1200+350 · enter en Fecha guarda · esc cancelar" />
+          <Footer keys="↑↓/tab field · ←→ option · sums: 1200+350 · enter on Date saves · esc cancel" />
         </Box>
       )}
     </Loading>
   );
-}
-
-// The general expense ledger account; categories classify the spending. Only a
-// found id is cached: a failed lookup is retried on the next save.
-let expenseAccount: Promise<string> | undefined;
-function expenseAccountId(): Promise<string> {
-  const lookup = expenseAccount ?? api.ledgerAccounts().then((rows) => {
-    const account = rows.find((r) => r.code === 'expense:general');
-    if (!account) throw new Error('The API has no expense:general ledger account (see db/seed.sql)');
-    return account.id;
-  });
-  expenseAccount = lookup;
-  lookup.catch(() => { if (expenseAccount === lookup) expenseAccount = undefined; });
-  return lookup;
 }
 
 // --- App -----------------------------------------------------------------------------
@@ -339,7 +313,7 @@ export function App() {
       {view === 'transactions' && <Transactions />}
       {view === 'expense' && <ExpenseForm onDone={(message) => { setNotice(message); setView('menu'); }} />}
       {view !== 'menu' && view !== 'expense' && (
-        <Footer keys={view === 'cards' ? '←→ tarjeta · esc volver · q salir' : view === 'spending' ? '←→ mes · esc volver · q salir' : 'esc volver · q salir'} />
+        <Footer keys={view === 'cards' ? '←→ card · esc back · q quit' : view === 'spending' ? '←→ month · esc back · q quit' : 'esc back · q quit'} />
       )}
     </Box>
   );
@@ -347,7 +321,7 @@ export function App() {
 
 export async function runInteractive(): Promise<void> {
   if (!process.stdin.isTTY) {
-    throw new Error('El modo interactivo necesita una terminal. Usa monedero --help para los comandos.');
+    throw new Error('Interactive mode needs a terminal. See monedero --help for the commands.');
   }
   await render(<App />).waitUntilExit();
 }

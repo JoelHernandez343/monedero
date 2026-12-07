@@ -123,8 +123,8 @@ describe('November story', () => {
       date: '2026-11-15', income: mxn(15_000), adjustments: '0', card_payments: '0',
       available: mxn(30_000), // 20,000 - 3,000 + 15,000 - 2,000 set aside
       envelopes: [
-        { code: 'asset:cash:test:savings', name: 'Ahorro', balance: mxn(2_000) },
-        { code: 'asset:cash:test:trip', name: 'Viaje', balance: '0' },
+        { code: 'asset:cash:test:savings', name: 'Savings', balance: mxn(2_000) },
+        { code: 'asset:cash:test:trip', name: 'Trip', balance: '0' },
       ],
       total: mxn(32_000),
     });
@@ -175,6 +175,20 @@ describe('accounts, cycles, and schedules', () => {
       [created.starts_on, created.closes_on, created.due_on, created.pending_atoms],
       ['2027-01-06', '2027-02-05', '2027-02-25', mxn(200)], // both charges, one cycle
     );
+  });
+
+  test('creates a one-month cycle after a gap', async () => {
+    const { status } = await post({
+      type: 'PURCHASE', effectiveDate: '2027-06-10', description: 'Súper', idempotencyKey: 'e2e:after-gap',
+      entries: [
+        { ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(10), categoryId: CATEGORY.groceries },
+        { ledgerAccountId: ACCOUNT.card, amountAtoms: mxn(-10) },
+      ],
+    });
+    assert.equal(status, 201);
+    const cycles = (await request('GET', `/cards/${CARD_ACCOUNT}/cycles`)).body;
+    const created = cycles.find((c: { closes_on: string }) => c.closes_on === '2027-07-05');
+    assert.equal(created.starts_on, '2027-06-06'); // not the day after the last known cycle (February)
   });
 
   test('edits the dates of a cycle and rejects overlaps', async () => {

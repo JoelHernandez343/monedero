@@ -19,7 +19,7 @@ mise run check:all    # check + e2e on Node + generated-type freshness (the pre-
 mise run test:e2e     # resets monedero_test from db/ and runs the e2e suite on Node
 mise run db:types     # regenerate apps/api/src/db/types.ts (Kysely) after any schema change
 mise run db:query 'select * from v_account_balance'
-mise run cli -- <command>   # the CLI; `mise run cli -- --help`
+mise run cli -- <command>   # the CLI; `mise run cli -- --help`, `<command> --help`
 ```
 
 Single tests:
@@ -71,4 +71,4 @@ The API's HTTP contract as zod schemas, shared by both apps: `requests` (bodies 
 
 ### CLI (`apps/cli`)
 
-A Bun + Ink client of the API; it never touches the database. `src/api.ts` is a typed client with one function per endpoint, built on the contract. `import` turns a workbook folder (`balance.xlsx`) into an idempotent plan: every additive term of a cell formula becomes its own transaction keyed by its source cell (`src/workbook/formula.ts`, `src/import/plan.ts`), then `src/import/execute.ts` posts it. `summary --workbooks` compares API reports with the workbook cell by cell. Everything personal about the workbook (file names, cards, the ledger accounts its columns post to) comes from `<data>/workbook.json` (`src/import/config.ts`), so the code holds no real names; folder locations come from `src/paths.ts`. The bin launcher (`apps/cli/bin/monedero`) loads the project's mise environment without changing the working directory, so relative paths resolve from where it is called.
+A Bun + Ink client of the API; it never touches the database. `src/api.ts` is a typed client with one function per endpoint, built on the contract. `src/main.ts` routes to one module per command in `src/commands/` (everyday commands, and the temporary `migrate` group); each builds a report and renders it as text or, with `--json`, prints it through `src/output.ts`. Arguments go through `src/cli.ts` (strict flags, date and number validators). The interface (help, messages, tables, and the descriptions the importer stores) is in English. `migrate import` turns a workbook folder (`balance.xlsx`) into an idempotent plan: every additive term of a cell formula becomes its own transaction keyed by its source cell (`src/workbook/formula.ts`, `src/import/plan.ts`), then `src/import/execute.ts` posts it. `migrate compare` checks the API's reports against the workbook cell by cell. Everything personal about the workbook (file names, cards, the ledger accounts its columns post to) comes from `<data>/workbook.json` (`src/import/config.ts`), so the code holds no real names; folder locations come from `src/paths.ts`. The bin launcher (`apps/cli/bin/monedero`) loads the project's mise environment without changing the working directory, so relative paths resolve from where it is called.

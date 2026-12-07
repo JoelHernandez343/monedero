@@ -5,19 +5,19 @@
 -- The workbook importer finds these accounts by code through
 -- data/workbook.example.json (accounts); keep both files in step.
 
-update workspace set name = 'Mis finanzas' where id = '00000000-0000-7000-8000-000000000001';
+update workspace set name = 'My finances' where id = '00000000-0000-7000-8000-000000000001';
 update party set display_name = 'Alex' where id = '00000000-0000-7000-8000-000000000101';
 
 insert into party (id, workspace_id, kind, display_name, status) values
   ('00000000-0000-7000-8000-000000000102', '00000000-0000-7000-8000-000000000001', 'PERSON',      'Sam',           'ACTIVE'),
-  ('00000000-0000-7000-8000-000000000103', '00000000-0000-7000-8000-000000000001', 'INSTITUTION', 'Banco Ejemplo', 'ACTIVE');
+  ('00000000-0000-7000-8000-000000000103', '00000000-0000-7000-8000-000000000001', 'INSTITUTION', 'Example Bank', 'ACTIVE');
 
 -- A debit account with what can be spent and two reserved envelopes.
 insert into financial_account
   (id, workspace_id, owner_party_id, institution_party_id, account_type, stable_name, currency, status) values
   ('00000000-0000-7000-8000-000000000201', '00000000-0000-7000-8000-000000000001',
    '00000000-0000-7000-8000-000000000101', '00000000-0000-7000-8000-000000000103',
-   'CASH', 'Débito', 'MXN', 'ACTIVE');
+   'CASH', 'Debit', 'MXN', 'ACTIVE');
 
 -- Parent rows first: ledger_account.parent_id references ledger_account.
 insert into ledger_account
@@ -28,18 +28,18 @@ insert into ledger_account
 insert into ledger_account
   (id, workspace_id, financial_account_id, parent_id, party_id, code, display_name, account_class, role, normal_balance) values
   ('00000000-0000-7000-8000-000000000302', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000201', '00000000-0000-7000-8000-000000000301', null,
-   'asset:cash:debit:available', 'Disponible', 'ASSET', 'ENVELOPE_AVAILABLE', 'DEBIT'),
+   'asset:cash:debit:available', 'Available', 'ASSET', 'ENVELOPE_AVAILABLE', 'DEBIT'),
   ('00000000-0000-7000-8000-000000000303', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000201', '00000000-0000-7000-8000-000000000301', null,
-   'asset:cash:debit:savings', 'Ahorro', 'ASSET', 'ENVELOPE_RESERVED', 'DEBIT'),
+   'asset:cash:debit:savings', 'Savings', 'ASSET', 'ENVELOPE_RESERVED', 'DEBIT'),
   ('00000000-0000-7000-8000-000000000304', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000201', '00000000-0000-7000-8000-000000000301', null,
-   'asset:cash:debit:reserve', 'Fondo de emergencia', 'ASSET', 'ENVELOPE_RESERVED', 'DEBIT'),
+   'asset:cash:debit:reserve', 'Emergency fund', 'ASSET', 'ENVELOPE_RESERVED', 'DEBIT'),
   -- What Sam owes you for purchases you paid for them.
   ('00000000-0000-7000-8000-000000000306', '00000000-0000-7000-8000-000000000001', null, null, '00000000-0000-7000-8000-000000000102',
    'asset:receivable:sam', null, 'ASSET', 'RECEIVABLE', 'DEBIT');
 
--- A subcategory of Comida (FOOD) that counts as monthly spending.
+-- A subcategory of Food (FOOD) that counts as monthly spending.
 insert into category (id, workspace_id, parent_id, code, display_name) values
-  ('00000000-0000-7000-8000-000000000402', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000401', 'GROCERIES', 'Súper');
+  ('00000000-0000-7000-8000-000000000402', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000401', 'GROCERIES', 'Groceries');
 
 insert into category_tag (workspace_id, category_id, tag) values
   ('00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000402', 'MONTHLY_SPENDING');

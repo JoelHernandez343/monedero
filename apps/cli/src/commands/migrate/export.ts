@@ -1,10 +1,10 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import ExcelJS from 'exceljs';
-import { api, type CashReportRow, type DebtReportRow } from '../api.ts';
-import { cards, ENVELOPE_COLUMNS, workbookConfig } from '../import/config.ts';
-import { atomsToNumber } from '../money.ts';
-import { outputDir } from '../paths.ts';
+import { api, type CashReportRow, type DebtReportRow } from '../../api.ts';
+import { cards, ENVELOPE_COLUMNS, workbookConfig } from '../../import/config.ts';
+import { atomsToNumber } from '../../money.ts';
+import { outputDir } from '../../paths.ts';
 
 const MONEY_FORMAT = '#,##0.00;[Red]-#,##0.00';
 const cardOrder = (name: string) => cards().findIndex((card) => card.name === name);
@@ -109,4 +109,4 @@ export async function exportWorkbook(target: string | undefined): Promise<Export
 }
 
 export const renderExport = (report: ExportReport) =>
-  `\n  ${report.file}: ${report.cycles} ciclos (debt) y ${report.cashDates} fechas con movimientos de efectivo (balance)\n`;
+  `\n  ${report.file}: ${report.cycles} cycles (debt) and ${report.cashDates} dates with cash movements (balance)\n`;

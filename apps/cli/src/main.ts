@@ -1,83 +1,58 @@
 #!/usr/bin/env bun
-import { parseArgs } from 'node:util';
-import { today } from './dates.ts';
-import { emit, progressPrinter } from './output.ts';
+import { type Command, UsageError } from './cli.ts';
 
-const HELP = `
-Monedero CLI
+const HELP = `Monedero CLI
 
-Uso:
-  monedero                          Modo interactivo
-  monedero import <carpeta>         Importa balance.xlsx de la carpeta a la API
-      --dry-run                     Solo muestra el plan, no envía nada
-      --until <YYYY-MM-DD>          Fecha de corte (por defecto hoy): lo posterior es planeación
-  monedero summary                  Resumen de la API por ciclo y por quincena
-      --workbooks <carpeta>         Compara contra balance.xlsx y marca las diferencias
-      --all                         Muestra todas las filas, no solo las diferencias
-  monedero export [archivo.xlsx]    Genera balance.xlsx (hojas debt y balance) desde la API
-                                    Por defecto: <salidas>/exports/balance-<fecha>.xlsx
-  monedero --help                   Esta ayuda
+Usage:
+  monedero                         Interactive mode
+  monedero balances                Balance of every account
+  monedero cycles [<card>]         Card cycles: spending, payments, pending
+  monedero cycles edit <id>        Correct a cycle's dates
+  monedero spending                Spending by category in a month
+  monedero schedules               MSI to pay and active fixed charges
+  monedero transactions            Latest transactions
+  monedero expense add             Record an expense
+  monedero migrate <step>          Spreadsheet migration: import, compare, export
 
-  --json                            En import, summary y export: el resultado como JSON en stdout
-                                    (montos en atoms como texto; avisos y progreso van a stderr)
+  monedero <command> --help        Options of a command
+  --json                           Any command's result as JSON on stdout (amounts as
+                                   strings of atoms); progress and errors go to stderr
 
-La API debe estar corriendo (mise run dev). URL: MONEDERO_API_URL (por defecto http://localhost:3000).
-Entradas (workbook.json): MONEDERO_DATA_DIR, por defecto data/.
-Salidas (exports/): MONEDERO_OUTPUT_DIR, por defecto out/.
-`;
+The API must be running (mise run dev); MONEDERO_API_URL changes it (default http://localhost:3000).
+Inputs (workbook.json): MONEDERO_DATA_DIR, default data/. Outputs (exports/): MONEDERO_OUTPUT_DIR, default out/.`;
 
-async function main(): Promise<void> {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: {
-      help: { type: 'boolean', short: 'h' },
-      'dry-run': { type: 'boolean' },
-      until: { type: 'string' },
-      workbooks: { type: 'string', short: 'w' },
-      all: { type: 'boolean' },
-      json: { type: 'boolean' },
-    },
-  });
-  const [command, target] = positionals;
+// Each command loads only when used, so the CLI starts fast.
+const COMMANDS: Record<string, () => Promise<Command>> = {
+  balances: async () => (await import('./commands/balances.tsx')).balances,
+  cycles: async () => (await import('./commands/cycles.tsx')).cycles,
+  spending: async () => (await import('./commands/spending.tsx')).spending,
+  schedules: async () => (await import('./commands/schedules.tsx')).schedules,
+  transactions: async () => (await import('./commands/transactions.tsx')).transactions,
+  expense: async () => (await import('./commands/expense.ts')).expense,
+  migrate: async () => (await import('./commands/migrate/index.ts')).migrate,
+};
 
-  if (values.help) return void console.log(HELP);
-  const json = values.json ?? false;
-  const until = values.until ?? today();
+async function main(argv: string[]): Promise<void> {
+  // --json and --help apply to every command, wherever they appear.
+  const json = argv.includes('--json');
+  const help = argv.includes('--help') || argv.includes('-h');
+  const [name, ...args] = argv.filter((arg) => !['--json', '--help', '-h'].includes(arg));
 
-  switch (command) {
-    case undefined: {
-      const { runInteractive } = await import('./ui/interactive.tsx');
-      return runInteractive();
-    }
-    case 'import': {
-      if (!target) throw new Error('Falta la carpeta: monedero import <carpeta>');
-      const { importWorkbook, renderImport } = await import('./commands/import.ts');
-      // Progress is for people watching a terminal; JSON callers only want the result.
-      const progress = json ? undefined : progressPrinter();
-      const report = await importWorkbook(target, { dryRun: values['dry-run'] ?? false, until },
-        progress ? ({ stage, done, total }) => progress.update(stage, done, total) : undefined);
-      progress?.end();
-      emit(report, { json }, renderImport);
-      if ((report.result?.failures.length ?? 0) > 0) process.exitCode = 1;
-      return;
-    }
-    case 'summary': {
-      const { compareWithWorkbook, renderApiSummary, renderComparison, summarizeApi } = await import('./commands/summary.tsx');
-      if (values.workbooks) return emit(await compareWithWorkbook(values.workbooks, { until, all: values.all ?? false }), { json }, renderComparison);
-      return emit(await summarizeApi(), { json }, renderApiSummary);
-    }
-    case 'export': {
-      const { exportWorkbook, renderExport } = await import('./commands/export.ts');
-      return emit(await exportWorkbook(target), { json }, renderExport);
-    }
-    default:
-      throw new Error(`Comando desconocido "${command}". Usa monedero --help`);
+  if (name === undefined) {
+    if (help) return void console.log(HELP);
+    const { runInteractive } = await import('./ui/interactive.tsx');
+    return runInteractive();
   }
+  const load = COMMANDS[name];
+  if (!load) throw new UsageError(`Unknown command "${name}"\n\n${HELP}`);
+  const command = await load();
+  if (help) return void console.log(command.usage);
+  await command.run(args, { json });
 }
 
 // exitCode, not process.exit: exiting at once can cut output still being
-// written to a pipe.
-main().catch((error: unknown) => {
+// written to a pipe. Usage mistakes exit with 2, other errors with 1.
+main(process.argv.slice(2)).catch((error: unknown) => {
   console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
-  process.exitCode = 1;
+  process.exitCode = error instanceof UsageError ? 2 : 1;
 });

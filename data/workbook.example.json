@@ -4,8 +4,8 @@
     "pending": ["purchases.xlsx"]
   },
   "cards": [
-    { "name": "Tarjeta A", "limitMxn": 10000, "paymentWindowDays": 20, "workbookNames": ["A"] },
-    { "name": "Tarjeta B", "limitMxn": 20000, "paymentWindowDays": 20, "workbookNames": ["B", "Tarjeta B"] }
+    { "name": "Card A", "limitMxn": 10000, "paymentWindowDays": 20, "workbookNames": ["A"] },
+    { "name": "Card B", "limitMxn": 20000, "paymentWindowDays": 20, "workbookNames": ["B", "Card B"] }
   ],
   "accounts": {
     "available": "asset:cash:debit:available",

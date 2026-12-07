@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { renderImport, type ImportReport } from '../src/commands/import.ts';
+import { renderImport, type ImportReport } from '../src/commands/migrate/import.ts';
 import { toJson } from '../src/output.ts';
 
 const report: ImportReport = {
@@ -7,7 +7,7 @@ const report: ImportReport = {
   until: '2026-01-31',
   dryRun: true,
   plan: {
-    cards: ['Tarjeta A'],
+    cards: ['Card A'],
     cycles: 2,
     installmentPlans: 1,
     linkedInstallments: 2,
@@ -37,10 +37,10 @@ describe('toJson', () => {
 describe('renderImport', () => {
   test('shows the plan and says a dry run sent nothing', () => {
     const text = renderImport(report);
-    expect(text).toContain('balance.xlsx hasta 2026-01-31:');
-    expect(text).toContain('Movimiento total: $1,234.56');
+    expect(text).toContain('balance.xlsx up to 2026-01-31:');
+    expect(text).toContain('Total movement: $1,234.56');
     expect(text).toContain('debt!C2');
-    expect(text).toContain('--dry-run: no se envió nada a la API.');
+    expect(text).toContain('--dry-run: nothing was sent to the API.');
   });
 
   test('shows what an import created', () => {
@@ -53,7 +53,7 @@ describe('renderImport', () => {
         failures: [],
       },
     });
-    expect(text).toMatch(/transactions\s+3 nuevos,\s+0 ya existían/);
+    expect(text).toMatch(/transactions\s+3 new,\s+0 already there/);
     expect(text).not.toContain('--dry-run');
   });
 });

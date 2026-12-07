@@ -10,11 +10,11 @@ const plan: ImportPlan = {
     lines: [
       { account: { code: 'expense:general' }, amountAtoms: 10n, category: 'FOOD' },
       { account: { code: 'asset:receivable:sam' }, amountAtoms: 5n },
-      { account: { card: 'Tarjeta A' }, amountAtoms: -15n },
+      { account: { card: 'Card A' }, amountAtoms: -15n },
     ],
   }],
   schedules: [{
-    key: 's', type: 'RECURRING', card: 'Tarjeta A', concept: 'Streaming', status: 'ACTIVE', startsOn: '2026-01-01',
+    key: 's', type: 'RECURRING', card: 'Card A', concept: 'Streaming', status: 'ACTIVE', startsOn: '2026-01-01',
     recurring: { expectedAtoms: 10n, autoPay: true, sharedWithParty: 'Sam' }, occurrences: [],
   }],
 };

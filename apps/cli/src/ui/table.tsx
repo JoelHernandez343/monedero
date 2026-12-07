@@ -1,4 +1,4 @@
-import { Box, Text } from 'ink';
+import { Box, Text, renderToString } from 'ink';
 
 export interface Column<Row> {
   header: string;
@@ -15,7 +15,7 @@ const fit = (text: string, width: number, align: 'left' | 'right') => {
 };
 
 /** A plain text table: fixed-width columns, bold header, optional colors per cell. */
-export function Table<Row>({ title, columns, rows, empty = 'Sin datos' }: {
+export function Table<Row>({ title, columns, rows, empty = 'No data' }: {
   title?: string;
   columns: Column<Row>[];
   rows: Row[];
@@ -40,3 +40,7 @@ export function Table<Row>({ title, columns, rows, empty = 'Sin datos' }: {
     </Box>
   );
 }
+
+/** A table as text, for commands that print and exit. */
+export const renderTable = <Row,>(props: { title?: string; columns: Column<Row>[]; rows: Row[]; empty?: string }) =>
+  renderToString(<Table {...props} />);

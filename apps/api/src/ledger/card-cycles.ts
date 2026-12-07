@@ -17,8 +17,9 @@ async function cyclesOf(db: Database, workspaceId: string, accountId: string): P
 
 /**
  * The billing cycle of a card that contains `date`, created from the card's
- * closing day when there is none yet. A created cycle starts the day after the
- * previous one closes and never runs into the next one, so known cycles (from a
+ * closing day when there is none yet. A created cycle spans at most a month,
+ * starts no earlier than the day after the previous one closes, and never runs
+ * into the next one, so known cycles (from a
  * statement or the workbook) always win over the estimate. Closing dates are not
  * moved for weekends: the cards' real history shows banks keep the day.
  */
@@ -42,7 +43,11 @@ export async function cycleFor(db: Database, workspaceId: string, accountId: str
   const previous = cycles.findLast((c) => c.closes_on < date);
   const next = cycles.find((c) => c.starts_on > date);
   const closesOn = next && next.starts_on <= nominalClose ? addDays(next.starts_on, -1) : nominalClose;
-  const startsOn = previous ? addDays(previous.closes_on, 1) : addDays(addMonths(nominalClose, -1, card.closing_day), 1);
+  // A month long, or shorter when the previous cycle closed later than usual; a
+  // gap after an old cycle stays a gap, to be filled by charges on those dates.
+  const nominalStart = addDays(addMonths(nominalClose, -1, card.closing_day), 1);
+  const afterPrevious = previous ? addDays(previous.closes_on, 1) : nominalStart;
+  const startsOn = afterPrevious > nominalStart ? afterPrevious : nominalStart;
 
   const inserted = await db
     .insertInto('card_cycle')

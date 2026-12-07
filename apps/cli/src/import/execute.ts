@@ -107,7 +107,7 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
   // Cards
   const cards = new Map<string, { financialAccountId: string; ledgerAccountId: string }>();
   for (const [i, card] of plan.cards.entries()) {
-    onProgress({ stage: 'Tarjetas', done: i, total: plan.cards.length });
+    onProgress({ stage: 'Cards', done: i, total: plan.cards.length });
     const response = await api.createCard({
       name: card.name,
       type: 'CREDIT_CARD',
@@ -132,7 +132,7 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
     });
     cycles.set(`${cycle.card}|${cycle.closesOn}`, response.cycleId);
     count('cycles', response.created);
-  }, () => onProgress({ stage: 'Ciclos', done: ++done, total: plan.cycles.length }));
+  }, () => onProgress({ stage: 'Cycles', done: ++done, total: plan.cycles.length }));
 
   // Schedules
   const occurrences = new Map<string, string>(); // `${scheduleKey}|${sequenceNo}` → occurrence id
@@ -142,7 +142,7 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
       (name) => lookup(partyToId, name, 'party')));
     for (const occurrence of response.occurrences) occurrences.set(`${schedule.key}|${occurrence.sequenceNo}`, occurrence.id);
     count('schedules', response.created);
-  }, () => onProgress({ stage: 'MSI y cargos fijos', done: ++done, total: plan.schedules.length }));
+  }, () => onProgress({ stage: 'MSI and fixed charges', done: ++done, total: plan.schedules.length }));
 
   // Transactions
   const ledgerId = (ref: LedgerRef) =>
@@ -169,7 +169,7 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
     } catch (error) {
       result.failures.push({ key: tx.key, message: error instanceof ApiError || error instanceof Error ? error.message : String(error) });
     }
-  }, () => onProgress({ stage: 'Transacciones', done: ++done, total: plan.transactions.length }));
+  }, () => onProgress({ stage: 'Transactions', done: ++done, total: plan.transactions.length }));
 
   return result;
 }

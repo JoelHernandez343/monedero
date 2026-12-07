@@ -39,14 +39,17 @@ One-line tasks are defined in `mise.toml`; multi-line tasks are scripts in [`mis
 
 `apps/cli` is a terminal client for the API (Bun + [Ink](https://github.com/vadimdemedes/ink)). Run it with `mise run cli -- <command>`, or link the launcher once: `ln -s "$PWD/apps/cli/bin/monedero" ~/.local/bin/monedero`.
 
-| Command | What it does |
-| --- | --- |
-| `monedero` | Interactive mode: balances, card cycles, monthly spending, MSI and fixed charges, recent transactions, and a form to record an expense |
-| `monedero import <folder> [--dry-run] [--until YYYY-MM-DD]` | Imports `balance.xlsx` (debt, balance, deferred, fixed). Each amount inside a formula becomes its own transaction, keyed by its source cell, so importing again changes nothing. Rows after `--until` (default: today) are plans and are skipped, except MSI schedules |
-| `monedero summary [--workbooks <folder>] [--all]` | API summary; with `--workbooks`, compares every card cycle (`debt!N` minus projections) and fortnight (Left, reserved envelopes, and their total) against the workbook |
-| `monedero export [file.xlsx]` | Generates the `debt` and `balance` sheets from the API, with the workbook's formulas. Default: `out/exports/balance-<date>.xlsx` |
+The commands come in three groups:
 
-Add `--json` to `import`, `summary`, or `export` to get the result as JSON on stdout (amounts as strings of atoms); progress and errors go to stderr, and a failed import exits with code 1.
+| Group | Commands | For |
+| --- | --- | --- |
+| Interactive | `monedero` | Browsing balances, cycles, spending, schedules, and transactions, and recording an expense with a form |
+| Everyday | `balances [--as-of]`, `cycles [<card>]`, `cycles edit <id>`, `spending [--month]`, `schedules`, `transactions`, `expense add` | People in a terminal, scripts, and agents |
+| Migration | `migrate import <folder>`, `migrate compare <folder>`, `migrate export [file]` | Moving the spreadsheets into the API; removed once they retire |
+
+`monedero <command> --help` lists a command's options. Every command accepts `--json`: the result goes to stdout as JSON (amounts as strings of atoms), and progress and errors go to stderr. Unknown flags and malformed dates are rejected; usage mistakes exit with code 2, other failures with 1.
+
+`expense add` takes `--key`: running it again with the same key never records the expense twice, so a script or agent can retry safely. A card charge goes to the card cycle of its date; the API creates the cycle from the card's closing day when needed, and `cycles edit` corrects its dates from the statement.
 
 How the workbook maps onto Monedero is personal, so it lives outside git in `data/workbook.json`: file names in an import folder, the credit cards to import (names in the workbook, limits, payment window), and the ledger accounts its columns post to (what can be spent, reserved envelopes, receivables). `mise run setup` creates it from [`data/workbook.example.json`](data/workbook.example.json) for you to fill in. Set `MONEDERO_WORKBOOK` to use another file.
 
@@ -65,7 +68,7 @@ MONEDERO_DATA_DIR = "{{config_root}}/../finance-data/data"
 MONEDERO_OUTPUT_DIR = "{{config_root}}/../finance-data/out"
 ```
 
-Importing an outdated copy: pass the date the copy was taken as `--until`, otherwise its future rows (plans at the time) are imported as facts. To replace imported data with newer workbooks: `mise run db:backup`, `mise run db:reset --force`, then import.
+Importing an outdated copy with `migrate import`: pass the date the copy was taken as `--until`, otherwise its future rows (plans at the time) are imported as facts. To replace imported data with newer workbooks: `mise run db:backup`, `mise run db:reset --force`, then import.
 
 ### Where your data lives
 

@@ -1,10 +1,10 @@
 import { Box, Text, renderToString } from 'ink';
-import { api, type Balance, type CashReportRow, type DebtReportRow } from '../api.ts';
-import { cardForWorkbookName, ENVELOPE_COLUMNS, workbookConfig } from '../import/config.ts';
-import { formatAtoms } from '../money.ts';
-import { Table, type Column } from '../ui/table.tsx';
-import { readBalanceWorkbook } from '../workbook/balance-workbook.ts';
-import { numberToAtoms } from '../workbook/formula.ts';
+import { api } from '../../api.ts';
+import { cardForWorkbookName, ENVELOPE_COLUMNS, workbookConfig } from '../../import/config.ts';
+import { formatAtoms } from '../../money.ts';
+import { Table, type Column } from '../../ui/table.tsx';
+import { readBalanceWorkbook } from '../../workbook/balance-workbook.ts';
+import { numberToAtoms } from '../../workbook/formula.ts';
 import { balanceWorkbookPath } from './import.ts';
 
 /** Differences below one cent are rounding, not disagreements. */
@@ -108,46 +108,37 @@ export async function compareWithWorkbook(dir: string, options: { until: string;
   };
 }
 
-/** What the API holds: non-zero balances and the latest card cycles. */
-export interface ApiSummary { balances: Balance[]; recentCycles: DebtReportRow[] }
-
-export async function summarizeApi(): Promise<ApiSummary> {
-  const [debt, balances] = await Promise.all([api.debtReport(), api.balances()]);
-  return { balances: balances.filter((b) => b.balance_atoms !== '0'), recentCycles: debt.slice(-10) };
-}
-
 export const renderComparison = (report: ComparisonReport) => renderToString(<ComparisonView report={report} />);
-export const renderApiSummary = (summary: ApiSummary) => renderToString(<ApiSummaryView summary={summary} />);
 
 function ComparisonView({ report }: { report: ComparisonReport }) {
   const { cycles, fortnights, all } = report;
 
   const cycleColumns: Column<CycleComparison>[] = [
-    { header: 'Tarjeta', width: 16, value: (c) => c.account },
-    { header: 'Corte', width: 10, value: (c) => c.closesOn },
-    { header: 'Celda', width: 10, value: (c) => c.address },
+    { header: 'Card', width: 16, value: (c) => c.account },
+    { header: 'Closes', width: 10, value: (c) => c.closesOn },
+    { header: 'Cell', width: 10, value: (c) => c.address },
     { header: 'Excel N−I−J−K', width: 13, align: 'right', value: (c) => formatAtoms(c.excel) },
     { header: 'API', width: 13, align: 'right', value: (c) => formatAtoms(c.api) },
     { header: 'Δ', width: 12, align: 'right', value: (c) => delta(c.excel, c.api), color: (c) => deltaColor(c.excel, c.api) },
-    { header: 'Proyección', width: 12, align: 'right', value: (c) => (c.projected === 0n ? '—' : formatAtoms(c.projected)), color: () => 'gray' },
-    { header: 'Pendiente', width: 12, align: 'right', value: (c) => (c.pending === 0n ? '—' : formatAtoms(c.pending)), color: (c) => (c.pending >= TOLERANCE ? 'yellow' : c.pending <= -TOLERANCE ? 'magenta' : undefined) },
+    { header: 'Projected', width: 12, align: 'right', value: (c) => (c.projected === 0n ? '—' : formatAtoms(c.projected)), color: () => 'gray' },
+    { header: 'Pending', width: 12, align: 'right', value: (c) => (c.pending === 0n ? '—' : formatAtoms(c.pending)), color: (c) => (c.pending >= TOLERANCE ? 'yellow' : c.pending <= -TOLERANCE ? 'magenta' : undefined) },
   ];
   const fortnightColumns: Column<FortnightComparison>[] = [
-    { header: 'Quincena', width: 10, value: (f) => f.date },
-    { header: 'Celda', width: 11, value: (f) => f.address },
+    { header: 'Fortnight', width: 10, value: (f) => f.date },
+    { header: 'Cell', width: 11, value: (f) => f.address },
     { header: 'Left Excel', width: 12, align: 'right', value: (f) => formatAtoms(f.excelLeft) },
-    { header: 'Disponible API', width: 14, align: 'right', value: (f) => formatAtoms(f.apiLeft) },
+    { header: 'Available API', width: 14, align: 'right', value: (f) => formatAtoms(f.apiLeft) },
     { header: 'Δ', width: 11, align: 'right', value: (f) => delta(f.excelLeft, f.apiLeft), color: (f) => deltaColor(f.excelLeft, f.apiLeft) },
-    { header: 'Sobres Δ', width: 11, align: 'right', value: (f) => (envelopesDiffer(f) ? formatAtoms(envelopeDelta(f)) : '✓'), color: (f) => (envelopesDiffer(f) ? 'red' : 'green') },
+    { header: 'Envelopes Δ', width: 11, align: 'right', value: (f) => (envelopesDiffer(f) ? formatAtoms(envelopeDelta(f)) : '✓'), color: (f) => (envelopesDiffer(f) ? 'red' : 'green') },
     { header: 'G+C+D Excel', width: 12, align: 'right', value: (f) => formatAtoms(f.excelTotal) },
     { header: 'Total Δ', width: 11, align: 'right', value: (f) => delta(f.excelTotal, f.apiTotal), color: (f) => deltaColor(f.excelTotal, f.apiTotal) },
   ];
 
   const status = (label: string, { total, matching }: { total: number; matching: number }) => (
     <Text>
-      {label.padEnd(34)}
-      <Text bold color={matching === total ? 'green' : 'yellow'}>{`${matching}/${total} cuadran`}</Text>
-      {matching < total && <Text color="yellow">{`  · ${total - matching} con diferencias`}</Text>}
+      {label.padEnd(38)}
+      <Text bold color={matching === total ? 'green' : 'yellow'}>{`${matching}/${total} match`}</Text>
+      {matching < total && <Text color="yellow">{`  · ${total - matching} differ`}</Text>}
     </Text>
   );
 
@@ -155,36 +146,14 @@ function ComparisonView({ report }: { report: ComparisonReport }) {
     <Box flexDirection="column" paddingY={1}>
       <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1} alignSelf="flex-start">
         <Text bold color="cyan">EXCEL vs API</Text>
-        {status('Ciclos de tarjeta (debt!N)', cycles)}
-        <Text dimColor>{'  N sin proyecciones (I fijos futuros, J presupuesto, K simulación)'}</Text>
-        {status('Quincenas (Left, sobres, total)', fortnights)}
-        <Text>{'Ciclos con saldo sin pagar'.padEnd(34)}<Text bold>{cycles.unpaid}</Text></Text>
-        <Text>{'Ciclos pagados de más'.padEnd(34)}<Text bold>{cycles.overpaid}</Text></Text>
+        {status('Card cycles (debt!N)', cycles)}
+        <Text dimColor>{'  N without projections (I future fixed, J budget, K simulation)'}</Text>
+        {status('Fortnights (Left, envelopes, total)', fortnights)}
+        <Text>{'Cycles with an unpaid balance'.padEnd(38)}<Text bold>{cycles.unpaid}</Text></Text>
+        <Text>{'Overpaid cycles'.padEnd(38)}<Text bold>{cycles.overpaid}</Text></Text>
       </Box>
-      <Table title={all ? 'Ciclos' : 'Ciclos con diferencias'} columns={cycleColumns} rows={cycles.rows} empty="Ninguno 🎉" />
-      <Table title={all ? 'Quincenas' : 'Quincenas con diferencias'} columns={fortnightColumns} rows={fortnights.rows} empty="Ninguna 🎉" />
-    </Box>
-  );
-}
-
-function ApiSummaryView({ summary }: { summary: ApiSummary }) {
-  const { balances, recentCycles: recent } = summary;
-  return (
-    <Box flexDirection="column" paddingY={1}>
-      <Table title="Saldos" rows={balances} columns={[
-        { header: 'Cuenta', width: 30, value: (b) => b.code },
-        { header: 'Saldo', width: 15, align: 'right', value: (b) => formatAtoms(b.balance_atoms) },
-      ]} />
-      <Table title="Últimos 10 ciclos de tarjeta" rows={recent} columns={[
-        { header: 'Tarjeta', width: 16, value: (r) => r.account },
-        { header: 'Corte', width: 10, value: (r) => r.closes_on },
-        { header: 'Gasto', width: 12, align: 'right', value: (r) => formatAtoms(r.monthly_spending) },
-        { header: 'MSI', width: 11, align: 'right', value: (r) => formatAtoms(r.deferred) },
-        { header: 'Fijos', width: 11, align: 'right', value: (r) => formatAtoms(r.fixed) },
-        { header: 'Deuda', width: 12, align: 'right', value: (r) => formatAtoms(r.subtotal_debt) },
-        { header: 'Pendiente', width: 12, align: 'right', value: (r) => formatAtoms(r.pending) },
-      ]} />
-      <Text dimColor>{'\nPara comparar contra el Excel: monedero summary --workbooks <carpeta>'}</Text>
+      <Table title={all ? 'Cycles' : 'Cycles that differ'} columns={cycleColumns} rows={cycles.rows} empty="None 🎉" />
+      <Table title={all ? 'Fortnights' : 'Fortnights that differ'} columns={fortnightColumns} rows={fortnights.rows} empty="None 🎉" />
     </Box>
   );
 }
