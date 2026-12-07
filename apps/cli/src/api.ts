@@ -5,6 +5,7 @@
 // The CLI never touches the database.
 import {
   type CreateCardInput, type CreateCycleInput, type CreateScheduleInput, type PostTransactionInput, responses,
+  type UpdateCycleInput,
 } from '@monedero/contract';
 
 export type {
@@ -27,7 +28,7 @@ export const apiUrl = () => process.env.MONEDERO_API_URL ?? `http://localhost:${
 
 interface Schema<T> { safeParse(value: unknown): { success: true; data: T } | { success: false; error: { message: string } } }
 
-async function call<T>(method: 'GET' | 'POST', path: string, schema: Schema<T>, body?: unknown): Promise<T> {
+async function call<T>(method: 'GET' | 'POST' | 'PATCH', path: string, schema: Schema<T>, body?: unknown): Promise<T> {
   const response = await fetch(`${apiUrl()}${path}`, {
     method,
     headers: body === undefined ? {} : { 'content-type': 'application/json' },
@@ -71,4 +72,5 @@ export const api = {
   createCycle: (body: CreateCycleInput) => call('POST', '/card-cycles', responses.cycleCreated, body),
   createSchedule: (body: CreateScheduleInput) => call('POST', '/schedules', responses.scheduleCreated, body),
   postTransaction: (body: PostTransactionInput) => call('POST', '/transactions', responses.transactionPosted, body),
+  updateCycle: (id: string, body: UpdateCycleInput) => call('PATCH', `/card-cycles/${id}`, responses.cycleUpdated, body),
 };

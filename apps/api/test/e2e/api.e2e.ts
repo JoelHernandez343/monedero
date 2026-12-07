@@ -157,6 +157,42 @@ describe('accounts, cycles, and schedules', () => {
     assert.equal(again.body.cycleId, first.body.cycleId);
   });
 
+  test('puts a card charge without a cycle in the cycle of its date', async () => {
+    // The card closes on the 5th with 20 days to pay; the last known cycle closes 2027-01-05.
+    const charge = (key: string, date: string) => post({
+      type: 'PURCHASE', effectiveDate: date, description: 'Súper', idempotencyKey: key,
+      entries: [
+        { ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(100), categoryId: CATEGORY.groceries },
+        { ledgerAccountId: ACCOUNT.card, amountAtoms: mxn(-100) },
+      ],
+    });
+    assert.equal((await charge('e2e:auto-cycle-1', '2027-01-20')).status, 201);
+    assert.equal((await charge('e2e:auto-cycle-2', '2027-02-05')).status, 201);
+
+    const cycles = (await request('GET', `/cards/${CARD_ACCOUNT}/cycles`)).body;
+    const created = cycles.find((c: { closes_on: string }) => c.closes_on === '2027-02-05');
+    assert.deepEqual(
+      [created.starts_on, created.closes_on, created.due_on, created.pending_atoms],
+      ['2027-01-06', '2027-02-05', '2027-02-25', mxn(200)], // both charges, one cycle
+    );
+  });
+
+  test('edits the dates of a cycle and rejects overlaps', async () => {
+    const cycles = (await request('GET', `/cards/${CARD_ACCOUNT}/cycles`)).body;
+    const { id } = cycles.find((c: { closes_on: string }) => c.closes_on === '2027-02-05');
+
+    const moved = await request('PATCH', `/card-cycles/${id}`, { closesOn: '2027-02-04', dueOn: '2027-02-24' });
+    assert.equal(moved.status, 200);
+    assert.deepEqual(moved.body, {
+      id, starts_on: '2027-01-06', closes_on: '2027-02-04', due_on: '2027-02-24',
+      entries_outside: 1, // the charge of 2027-02-05 stays in the cycle
+    });
+
+    const overlap = await request('PATCH', `/card-cycles/${id}`, { startsOn: '2027-01-01' });
+    assert.equal(overlap.status, 422);
+    assert.equal(overlap.body.error, 'INVALID_CYCLE');
+  });
+
   test('rejects an MSI plan whose installments do not add up', async () => {
     const { status, body } = await request('POST', '/schedules', {
       type: 'INSTALLMENT', idempotencyKey: 'e2e:msi-bad', accountId: CARD_ACCOUNT, concept: 'TV', status: 'ACTIVE',

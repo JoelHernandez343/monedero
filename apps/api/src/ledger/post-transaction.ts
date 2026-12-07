@@ -1,6 +1,8 @@
 import type { TransactionType } from '@monedero/contract';
 import type { Database } from '../db/client.ts';
 import { uuidv7 } from '../ids.ts';
+import { cycleFor } from './card-cycles.ts';
+import { LedgerError } from './errors.ts';
 
 export interface EntryInput {
   ledgerAccountId: string;
@@ -31,23 +33,7 @@ export interface PostTransactionResult {
   created: boolean;
 }
 
-export type LedgerErrorCode =
-  | 'UNBALANCED'
-  | 'UNKNOWN_ACCOUNT'
-  | 'ACCOUNT_NOT_POSTABLE'
-  | 'DUPLICATE_EXTERNAL_REF'
-  | 'OCCURRENCE_NOT_SCHEDULED'
-  | 'INVALID_SCHEDULE';
-
-export class LedgerError extends Error {
-  readonly code: LedgerErrorCode;
-
-  constructor(code: LedgerErrorCode, message: string) {
-    super(message);
-    this.name = 'LedgerError';
-    this.code = code;
-  }
-}
+export { LedgerError, type LedgerErrorCode } from './errors.ts';
 
 /** Sum of the entries; a balanced transaction (debits = credits) returns 0n. */
 export function imbalance(entries: readonly Pick<EntryInput, 'amountAtoms'>[]): bigint {
@@ -94,7 +80,7 @@ async function attemptPost(
   const accountIds = [...new Set(input.entries.map((entry) => entry.ledgerAccountId))];
   const accounts = await db
     .selectFrom('ledger_account')
-    .select(['id', 'code', 'allows_direct_posting', 'active'])
+    .select(['id', 'code', 'role', 'financial_account_id', 'allows_direct_posting', 'active'])
     .where('workspace_id', '=', workspaceId)
     .where('id', 'in', accountIds)
     .execute();
@@ -105,6 +91,15 @@ async function attemptPost(
       throw new LedgerError('ACCOUNT_NOT_POSTABLE', `Ledger account ${account.code} does not accept postings`);
     }
   }
+
+  // A charge to a card without a cycle goes to the cycle of its date. Payments and
+  // other credits to the card keep what they were sent: a payment made on the 10th
+  // usually pays the previous cycle, not the one containing the 10th.
+  const entries = await Promise.all(input.entries.map(async (entry) => {
+    const account = accounts.find((row) => row.id === entry.ledgerAccountId)!;
+    if (entry.cardCycleId || account.role !== 'CARD_LIABILITY' || entry.amountAtoms >= 0n || !account.financial_account_id) return entry;
+    return { ...entry, cardCycleId: await cycleFor(db, workspaceId, account.financial_account_id, input.effectiveDate) };
+  }));
 
   const transactionId = uuidv7();
   const postedAt = new Date();
@@ -131,7 +126,7 @@ async function attemptPost(
       await trx
         .insertInto('ledger_entry')
         .values(
-          input.entries.map((entry, index) => ({
+          entries.map((entry, index) => ({
             id: uuidv7(),
             workspace_id: workspaceId,
             transaction_id: transactionId,

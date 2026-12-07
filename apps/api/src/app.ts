@@ -7,13 +7,16 @@ import { reportRoutes } from './routes/reports.ts';
 import { scheduleRoutes } from './routes/schedules.ts';
 import { transactionRoutes } from './routes/transactions.ts';
 
-const ERROR_STATUS: Record<LedgerErrorCode, 409 | 422> = {
+const ERROR_STATUS: Record<LedgerErrorCode, 404 | 409 | 422> = {
   UNBALANCED: 422,
   UNKNOWN_ACCOUNT: 422,
   ACCOUNT_NOT_POSTABLE: 422,
   DUPLICATE_EXTERNAL_REF: 409,
   OCCURRENCE_NOT_SCHEDULED: 409,
   INVALID_SCHEDULE: 422,
+  CARD_CYCLE_UNKNOWN: 422,
+  INVALID_CYCLE: 422,
+  UNKNOWN_CYCLE: 404,
 };
 
 export function createApp(db: Database, workspaceId: string): Hono {

@@ -38,6 +38,14 @@ export const account = z.object({
 
 export const cardCreated = z.object({ financialAccountId: id, ledgerAccountId: id, created: z.boolean() });
 export const cycleCreated = z.object({ cycleId: id, created: z.boolean() });
+export const cycleUpdated = z.object({
+  id,
+  starts_on: isoDate,
+  closes_on: isoDate,
+  due_on: isoDate,
+  /** Lines linked to the cycle whose date is now outside it; they stay linked. */
+  entries_outside: z.number().int(),
+});
 export const cardCycle = z.object({ id, starts_on: isoDate, closes_on: isoDate, due_on: isoDate, pending_atoms: atomsText });
 
 export const transactionPosted = z.object({ transactionId: id, created: z.boolean() });

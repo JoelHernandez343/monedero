@@ -5,6 +5,7 @@ import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
 import { type Body, money, slug } from '../http.ts';
 import { uuidv7 } from '../ids.ts';
+import { updateCycle } from '../ledger/card-cycles.ts';
 
 /** Accounts, ledger accounts, categories, and card cycles. */
 export function catalogRoutes(db: Database, workspaceId: string): Hono {
@@ -131,6 +132,12 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
       .where('closes_on', '=', input.closesOn)
       .executeTakeFirstOrThrow();
     return c.json({ cycleId: existing.id, created: false } satisfies Body<typeof responses.cycleCreated>, 200);
+  });
+
+  // New dates for a cycle, e.g. once the statement shows the real closing date.
+  app.patch('/card-cycles/:id', zValidator('json', requests.updateCycle), async (c) => {
+    const updated = await updateCycle(db, workspaceId, c.req.param('id'), c.req.valid('json'));
+    return c.json(updated satisfies Body<typeof responses.cycleUpdated>);
   });
 
   // Use case 1: what is pending on each billing cycle of a card.

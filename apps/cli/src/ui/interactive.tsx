@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Box, Text, render, useApp, useInput } from 'ink';
 import { api, apiUrl, type Account } from '../api.ts';
-import { addDays, addMonths, today } from '../dates.ts';
+import { addMonths, today } from '../dates.ts';
 import { formatAtoms, parseAmountToAtoms } from '../money.ts';
 import { Table } from './table.tsx';
 
@@ -174,23 +174,6 @@ const LABELS: Record<Field, string> = { description: 'Descripción', amount: 'Mo
 
 interface Option { id: string; label: string; account?: Account }
 
-/** The card cycle that contains `date`, creating it from the card's closing day if needed. */
-async function cycleFor(card: Account, date: string): Promise<string> {
-  const cycles = await api.cardCycles(card.id);
-  const existing = cycles.find((c) => c.starts_on <= date && date <= c.closes_on);
-  if (existing) return existing.id;
-  if (!card.closing_day) throw new Error(`${card.stable_name} no tiene día de corte`);
-  let closesOn = `${date.slice(0, 8)}${String(card.closing_day).padStart(2, '0')}`;
-  if (closesOn < date) closesOn = addMonths(closesOn, 1);
-  const created = await api.createCycle({
-    accountId: card.id,
-    startsOn: addDays(addMonths(closesOn, -1), 1),
-    closesOn,
-    dueOn: addDays(closesOn, card.payment_window_days ?? 20),
-  });
-  return created.cycleId;
-}
-
 function ExpenseForm({ onDone }: { onDone: (message: string) => void }) {
   const accounts = useApi(() => api.accounts(), []);
   const categories = useApi(() => api.categories(), []);
@@ -219,8 +202,8 @@ function ExpenseForm({ onDone }: { onDone: (message: string) => void }) {
     }
     setStatus({ saving: true });
     try {
+      // The API puts a card charge in the cycle of its date.
       const isCard = account.account?.account_type === 'CREDIT_CARD';
-      const cardCycleId = isCard ? await cycleFor(account.account!, values.date) : undefined;
       await api.postTransaction({
         type: isCard ? 'PURCHASE' : 'CASH_EXPENSE',
         effectiveDate: values.date,
@@ -228,7 +211,7 @@ function ExpenseForm({ onDone }: { onDone: (message: string) => void }) {
         idempotencyKey,
         entries: [
           { ledgerAccountId: await expenseAccountId(), amountAtoms: String(amountAtoms), categoryId: category.id },
-          { ledgerAccountId: account.id, amountAtoms: String(-amountAtoms), ...(cardCycleId ? { cardCycleId } : {}) },
+          { ledgerAccountId: account.id, amountAtoms: String(-amountAtoms) },
         ],
       });
       onDone(`Registrado: ${values.description.trim()} por ${formatAtoms(amountAtoms)} en ${account.label}`);

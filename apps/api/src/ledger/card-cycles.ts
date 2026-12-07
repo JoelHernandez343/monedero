@@ -1,0 +1,110 @@
+import type { Database } from '../db/client.ts';
+import { addDays, addMonths, dayOfMonth } from '../dates.ts';
+import { uuidv7 } from '../ids.ts';
+import { LedgerError } from './errors.ts';
+
+interface Cycle { id: string; starts_on: string; closes_on: string; due_on: string }
+
+async function cyclesOf(db: Database, workspaceId: string, accountId: string): Promise<Cycle[]> {
+  return db
+    .selectFrom('card_cycle')
+    .select(['id', 'starts_on', 'closes_on', 'due_on'])
+    .where('workspace_id', '=', workspaceId)
+    .where('account_id', '=', accountId)
+    .orderBy('closes_on')
+    .execute();
+}
+
+/**
+ * The billing cycle of a card that contains `date`, created from the card's
+ * closing day when there is none yet. A created cycle starts the day after the
+ * previous one closes and never runs into the next one, so known cycles (from a
+ * statement or the workbook) always win over the estimate. Closing dates are not
+ * moved for weekends: the cards' real history shows banks keep the day.
+ */
+export async function cycleFor(db: Database, workspaceId: string, accountId: string, date: string): Promise<string> {
+  const cycles = await cyclesOf(db, workspaceId, accountId);
+  const containing = cycles.find((c) => c.starts_on <= date && date <= c.closes_on);
+  if (containing) return containing.id;
+
+  const card = await db
+    .selectFrom('financial_account')
+    .select(['stable_name', 'closing_day', 'payment_window_days'])
+    .where('workspace_id', '=', workspaceId)
+    .where('id', '=', accountId)
+    .executeTakeFirstOrThrow();
+  if (!card.closing_day || card.payment_window_days === null) {
+    throw new LedgerError('CARD_CYCLE_UNKNOWN', `${card.stable_name} has no closing day or payment window: send cardCycleId`);
+  }
+
+  const thisMonth = dayOfMonth(date, card.closing_day);
+  const nominalClose = thisMonth >= date ? thisMonth : addMonths(thisMonth, 1, card.closing_day);
+  const previous = cycles.findLast((c) => c.closes_on < date);
+  const next = cycles.find((c) => c.starts_on > date);
+  const closesOn = next && next.starts_on <= nominalClose ? addDays(next.starts_on, -1) : nominalClose;
+  const startsOn = previous ? addDays(previous.closes_on, 1) : addDays(addMonths(nominalClose, -1, card.closing_day), 1);
+
+  const inserted = await db
+    .insertInto('card_cycle')
+    .values({
+      id: uuidv7(),
+      workspace_id: workspaceId,
+      account_id: accountId,
+      starts_on: startsOn,
+      ends_on: closesOn,
+      closes_on: closesOn,
+      due_on: addDays(closesOn, card.payment_window_days),
+    })
+    .onConflict((oc) => oc.columns(['account_id', 'closes_on']).doNothing())
+    .returning('id')
+    .executeTakeFirst();
+  // A concurrent request created the same cycle first: use it.
+  return inserted?.id ?? (await cyclesOf(db, workspaceId, accountId)).find((c) => c.closes_on === closesOn)!.id;
+}
+
+/** New dates for a cycle, e.g. from a statement. Cycles of a card may not overlap. */
+export async function updateCycle(
+  db: Database,
+  workspaceId: string,
+  cycleId: string,
+  changes: { startsOn?: string | undefined; closesOn?: string | undefined; dueOn?: string | undefined },
+) {
+  const current = await db
+    .selectFrom('card_cycle')
+    .select(['id', 'account_id', 'starts_on', 'closes_on', 'due_on'])
+    .where('workspace_id', '=', workspaceId)
+    .where('id', '=', cycleId)
+    .executeTakeFirst();
+  if (!current) throw new LedgerError('UNKNOWN_CYCLE', `Unknown card cycle ${cycleId}`);
+
+  const startsOn = changes.startsOn ?? current.starts_on;
+  const closesOn = changes.closesOn ?? current.closes_on;
+  const dueOn = changes.dueOn ?? current.due_on;
+  if (!(startsOn <= closesOn && closesOn <= dueOn)) {
+    throw new LedgerError('INVALID_CYCLE', `A cycle needs startsOn ≤ closesOn ≤ dueOn (got ${startsOn}, ${closesOn}, ${dueOn})`);
+  }
+  const overlapping = (await cyclesOf(db, workspaceId, current.account_id))
+    .filter((c) => c.id !== cycleId && c.starts_on <= closesOn && c.closes_on >= startsOn);
+  if (overlapping.length > 0) {
+    const ranges = overlapping.map((c) => `${c.starts_on}..${c.closes_on}`).join(', ');
+    throw new LedgerError('INVALID_CYCLE', `${startsOn}..${closesOn} overlaps other cycles of the card: ${ranges}`);
+  }
+
+  await db
+    .updateTable('card_cycle')
+    .set({ starts_on: startsOn, ends_on: closesOn, closes_on: closesOn, due_on: dueOn })
+    .where('workspace_id', '=', workspaceId)
+    .where('id', '=', cycleId)
+    .execute();
+
+  // Lines stay in their cycle; say how many now fall outside its dates.
+  const outside = await db
+    .selectFrom('ledger_entry')
+    .select((eb) => eb.fn.countAll<string>().as('count'))
+    .where('workspace_id', '=', workspaceId)
+    .where('card_cycle_id', '=', cycleId)
+    .where((eb) => eb.or([eb('effective_date', '<', startsOn), eb('effective_date', '>', closesOn)]))
+    .executeTakeFirstOrThrow();
+
+  return { id: cycleId, starts_on: startsOn, closes_on: closesOn, due_on: dueOn, entries_outside: Number(outside.count) };
+}

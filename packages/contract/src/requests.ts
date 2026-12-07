@@ -20,6 +20,15 @@ export const createCycle = z.object({
   dueOn: isoDate,
 });
 
+export const updateCycle = z
+  .object({ startsOn: isoDate.optional(), closesOn: isoDate.optional(), dueOn: isoDate.optional() })
+  .refine((changes) => Object.values(changes).some((value) => value !== undefined), 'Send at least one date to change');
+
+/**
+ * A ledger line. On a card's liability account, a charge (negative amount)
+ * without cardCycleId goes to the cycle of the transaction's date, created from
+ * the card's closing day if needed; payments must say which cycle they pay.
+ */
 export const entry = z.object({
   ledgerAccountId: id,
   amountAtoms: atoms.refine((value) => value !== 0n, 'Amount cannot be zero'),
@@ -87,6 +96,7 @@ export const debtReportQuery = z.object({ from: isoDate.optional(), to: isoDate.
 
 export type CreateCardInput = z.input<typeof createCard>;
 export type CreateCycleInput = z.input<typeof createCycle>;
+export type UpdateCycleInput = z.input<typeof updateCycle>;
 export type PostTransactionInput = z.input<typeof postTransaction>;
 export type CreateScheduleInput = z.input<typeof createSchedule>;
 export type CreateSchedule = z.output<typeof createSchedule>;
