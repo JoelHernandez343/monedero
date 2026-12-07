@@ -1,0 +1,8 @@
+{
+  // Tests: unit tests use bun:test, end-to-end tests use node:test.
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node", "bun"]
+  },
+  "include": [".", "../src"]
+}

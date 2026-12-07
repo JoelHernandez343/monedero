@@ -1,0 +1,8 @@
+{
+  // Application code: Node types only, so Bun-only APIs fail to type-check.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["src"]
+}

@@ -1,0 +1,229 @@
+// End-to-end tests on Node 24 (the Lambda runtime), against a freshly reset
+// database: `mise run test:e2e`. Replays the November story from db/fixtures/e2e.sql.
+import { serve, type ServerType } from '@hono/node-server';
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import { after, before, describe, test } from 'node:test';
+import { appFromEnv } from '../../src/runtime.ts';
+
+const ACCOUNT = {
+  available: '00000000-0000-7000-8000-000000000302',
+  savings: '00000000-0000-7000-8000-000000000303',
+  card: '00000000-0000-7000-8000-000000000305',
+  samReceivable: '00000000-0000-7000-8000-000000000306',
+  expense: '00000000-0000-7000-8000-000000000307',
+  salary: '00000000-0000-7000-8000-000000000308',
+  opening: '00000000-0000-7000-8000-000000000309',
+};
+const CATEGORY = { groceries: '00000000-0000-7000-8000-000000000402', household: '00000000-0000-7000-8000-000000000403' };
+const CYCLE = { nov: '00000000-0000-7000-8000-000000000501', dec: '00000000-0000-7000-8000-000000000502' };
+const CARD_ACCOUNT = '00000000-0000-7000-8000-000000000202';
+
+const mxn = (pesos: number) => String(pesos * 10_000);
+
+let server: ServerType;
+let baseUrl: string;
+let closeDb: () => Promise<void>;
+
+// Responses are loosely typed on purpose: the assertions check their shape.
+async function request(method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
+  const response = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : null,
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+const post = (body: unknown) => request('POST', '/transactions', body);
+
+before(async () => {
+  const { app, db } = appFromEnv();
+  closeDb = () => db.destroy();
+  server = serve({ fetch: app.fetch, port: 0 });
+  await new Promise((resolve) => server.once('listening', resolve));
+  baseUrl = `http://localhost:${(server.address() as AddressInfo).port}`;
+});
+
+after(async () => {
+  await new Promise((resolve) => server.close(resolve));
+  await closeDb();
+});
+
+describe('November story', () => {
+  test('posts the opening balance, purchase, split payment, salary, savings, and reimbursement', async () => {
+    const transactions = [
+      { type: 'OPENING_BALANCE', effectiveDate: '2026-11-01', description: 'Saldo inicial', idempotencyKey: 'e2e:opening',
+        entries: [{ ledgerAccountId: ACCOUNT.available, amountAtoms: mxn(20_000) }, { ledgerAccountId: ACCOUNT.opening, amountAtoms: mxn(-20_000) }] },
+      { type: 'PURCHASE', effectiveDate: '2026-11-10', description: 'Súper con Sam', idempotencyKey: 'e2e:groceries',
+        entries: [
+          { ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(450), categoryId: CATEGORY.groceries },
+          { ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(150), categoryId: CATEGORY.household },
+          { ledgerAccountId: ACCOUNT.samReceivable, amountAtoms: mxn(400) },
+          { ledgerAccountId: ACCOUNT.card, amountAtoms: mxn(-1_000), cardCycleId: CYCLE.dec, externalRef: 'REF-7731' },
+        ] },
+      { type: 'CARD_PAYMENT', effectiveDate: '2026-11-14', description: 'Pago de tarjeta', idempotencyKey: 'e2e:payment',
+        entries: [
+          { ledgerAccountId: ACCOUNT.card, amountAtoms: mxn(2_500), cardCycleId: CYCLE.nov },
+          { ledgerAccountId: ACCOUNT.card, amountAtoms: mxn(500), cardCycleId: CYCLE.dec },
+          { ledgerAccountId: ACCOUNT.available, amountAtoms: mxn(-3_000) },
+        ] },
+      { type: 'INCOME', effectiveDate: '2026-11-15', description: 'Quincena', idempotencyKey: 'e2e:salary',
+        entries: [{ ledgerAccountId: ACCOUNT.available, amountAtoms: mxn(15_000) }, { ledgerAccountId: ACCOUNT.salary, amountAtoms: mxn(-15_000) }] },
+      { type: 'ENVELOPE_TRANSFER', effectiveDate: '2026-11-15', description: 'Apartar ahorro', idempotencyKey: 'e2e:savings',
+        entries: [{ ledgerAccountId: ACCOUNT.savings, amountAtoms: mxn(2_000) }, { ledgerAccountId: ACCOUNT.available, amountAtoms: mxn(-2_000) }] },
+      { type: 'REIMBURSEMENT', effectiveDate: '2026-11-16', description: 'Sam paga su parte', idempotencyKey: 'e2e:sam-pays',
+        entries: [{ ledgerAccountId: ACCOUNT.available, amountAtoms: mxn(400) }, { ledgerAccountId: ACCOUNT.samReceivable, amountAtoms: mxn(-400) }] },
+    ];
+    for (const transaction of transactions) {
+      const { status, body } = await post(transaction);
+      assert.equal(status, 201, JSON.stringify(body));
+    }
+  });
+
+  test('computes the envelope balances', async () => {
+    const { body } = await request('GET', '/balances');
+    const balance = (code: string) => body.find((row: { code: string }) => row.code === code)?.balance_atoms;
+    assert.equal(balance('asset:cash:test:available'), mxn(30_400)); // 20,000 - 3,000 + 15,000 - 2,000 + 400
+    assert.equal(balance('asset:cash:test:savings'), mxn(2_000));
+    assert.equal(balance('asset:receivable:sam'), '0');
+  });
+
+  test('computes what is pending on each card cycle', async () => {
+    const { body } = await request('GET', `/cards/${CARD_ACCOUNT}/cycles`);
+    assert.deepEqual(
+      body.map((cycle: { closes_on: string; pending_atoms: string }) => [cycle.closes_on, cycle.pending_atoms]),
+      [['2026-11-05', mxn(-2_500)], ['2026-12-05', mxn(500)]],
+    );
+  });
+
+  test('reports the debt sheet columns per card cycle', async () => {
+    const { body } = await request('GET', '/reports/debt?from=2026-11-01&to=2026-12-31');
+    const row = (closesOn: string) => body.find((cycle: { closes_on: string }) => cycle.closes_on === closesOn);
+    // Dec cycle: groceries + household are monthly spending, Sam's share is external.
+    assert.equal(row('2026-12-05').monthly_spending, mxn(600));
+    assert.equal(row('2026-12-05').external, mxn(400));
+    assert.equal(row('2026-12-05').subtotal_debt, mxn(1_000));
+    assert.equal(row('2026-12-05').payments, mxn(500));
+    assert.equal(row('2026-12-05').pending, mxn(500));
+    assert.equal(row('2026-11-05').pending, mxn(-2_500));
+  });
+
+  test('computes balances as of a date', async () => {
+    const { body } = await request('GET', '/balances?asOf=2026-11-10');
+    const available = body.find((row: { code: string }) => row.code === 'asset:cash:test:available');
+    assert.equal(available.balance_atoms, mxn(20_000)); // only the opening balance by then
+  });
+
+  test('reports November spending by category', async () => {
+    const { body } = await request('GET', '/spending?month=2026-11');
+    assert.deepEqual(
+      body.map((row: { code: string; spent_atoms: string }) => [row.code, row.spent_atoms]),
+      [['GROCERIES', mxn(450)], ['HOUSEHOLD', mxn(150)]],
+    );
+  });
+});
+
+describe('accounts, cycles, and schedules', () => {
+  test('creates a credit card once', async () => {
+    const card = { name: 'Tarjeta E2E', type: 'CREDIT_CARD', creditLimitAtoms: mxn(30_000), closingDay: 3, paymentWindowDays: 20 };
+    const first = await request('POST', '/accounts', card);
+    const again = await request('POST', '/accounts', card);
+    assert.equal(first.status, 201);
+    assert.equal(again.status, 200);
+    assert.equal(again.body.ledgerAccountId, first.body.ledgerAccountId);
+  });
+
+  test('creates a card cycle once per closing date', async () => {
+    const cycle = { accountId: CARD_ACCOUNT, startsOn: '2026-12-06', closesOn: '2027-01-05', dueOn: '2027-01-25' };
+    const first = await request('POST', '/card-cycles', cycle);
+    const again = await request('POST', '/card-cycles', cycle);
+    assert.equal(first.status, 201);
+    assert.equal(again.body.cycleId, first.body.cycleId);
+  });
+
+  test('rejects an MSI plan whose installments do not add up', async () => {
+    const { status, body } = await request('POST', '/schedules', {
+      type: 'INSTALLMENT', idempotencyKey: 'e2e:msi-bad', accountId: CARD_ACCOUNT, concept: 'TV', status: 'ACTIVE',
+      startsOn: '2026-12-01', installment: { totalAtoms: mxn(3_000), installmentCount: 2 },
+      occurrences: [{ sequenceNo: 1, dueOn: '2026-12-05', expectedAtoms: mxn(1_000) }, { sequenceNo: 2, dueOn: '2027-01-05', expectedAtoms: mxn(1_000) }],
+    });
+    assert.equal(status, 422);
+    assert.equal(body.error, 'INVALID_SCHEDULE');
+  });
+
+  test('fulfills an MSI installment exactly once', async () => {
+    const plan = await request('POST', '/schedules', {
+      type: 'INSTALLMENT', idempotencyKey: 'e2e:msi-tv', accountId: CARD_ACCOUNT, concept: 'TV', status: 'ACTIVE',
+      startsOn: '2026-12-01', installment: { totalAtoms: mxn(3_000), installmentCount: 3 },
+      occurrences: [1, 2, 3].map((n) => ({ sequenceNo: n, dueOn: `2027-0${n}-05`, expectedAtoms: mxn(1_000) })),
+    });
+    assert.equal(plan.status, 201);
+    const installment = (key: string) => ({
+      type: 'PURCHASE', effectiveDate: '2026-12-05', description: 'TV (1/3)', idempotencyKey: key,
+      fulfillsOccurrenceId: plan.body.occurrences[0].id,
+      entries: [
+        { ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(1_000), categoryId: '00000000-0000-7000-8000-000000000410' },
+        { ledgerAccountId: ACCOUNT.card, amountAtoms: mxn(-1_000), cardCycleId: CYCLE.dec },
+      ],
+    });
+    assert.equal((await post(installment('e2e:tv-1'))).status, 201);
+    const twice = await post(installment('e2e:tv-1-again'));
+    assert.equal(twice.status, 409);
+    assert.equal(twice.body.error, 'OCCURRENCE_NOT_SCHEDULED');
+
+    const schedules = await request('GET', '/schedules');
+    const tv = schedules.body.find((s: { concept: string }) => s.concept === 'TV');
+    assert.deepEqual([tv.fulfilled, tv.pending, tv.pending_atoms], [1, 2, mxn(2_000)]);
+
+    const debt = await request('GET', '/reports/debt?from=2026-12-05&to=2026-12-05');
+    assert.equal(debt.body[0].deferred, mxn(1_000)); // the MSI category is tagged INSTALLMENT
+  });
+});
+
+describe('ledger rules', () => {
+  test('rejects an unbalanced transaction', async () => {
+    const { status, body } = await post({
+      type: 'CASH_EXPENSE', effectiveDate: '2026-11-12', description: 'Café', idempotencyKey: 'e2e:unbalanced',
+      entries: [{ ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(50) }, { ledgerAccountId: ACCOUNT.available, amountAtoms: mxn(-40) }],
+    });
+    assert.equal(status, 422);
+    assert.equal(body.error, 'UNBALANCED');
+  });
+
+  test('does not duplicate a retried request', async () => {
+    const coffee = {
+      type: 'CASH_EXPENSE', effectiveDate: '2026-11-12', description: 'Café', idempotencyKey: 'e2e:coffee',
+      entries: [{ ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(50) }, { ledgerAccountId: ACCOUNT.available, amountAtoms: mxn(-50) }],
+    };
+    const first = await post(coffee);
+    const retry = await post(coffee);
+    assert.equal(first.status, 201);
+    assert.equal(retry.status, 200);
+    assert.equal(retry.body.transactionId, first.body.transactionId);
+  });
+
+  test('rejects a bank line that was already recorded', async () => {
+    const { status, body } = await post({
+      type: 'PURCHASE', effectiveDate: '2026-11-10', description: 'Súper (reimportado)', idempotencyKey: 'e2e:groceries-again',
+      entries: [
+        { ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(1_000) },
+        { ledgerAccountId: ACCOUNT.card, amountAtoms: mxn(-1_000), cardCycleId: CYCLE.dec, externalRef: 'REF-7731' },
+      ],
+    });
+    assert.equal(status, 409);
+    assert.equal(body.error, 'DUPLICATE_EXTERNAL_REF');
+  });
+
+  test('rejects posting to a parent account', async () => {
+    const { status, body } = await post({
+      type: 'CORRECTION', effectiveDate: '2026-11-16', description: 'Ajuste', idempotencyKey: 'e2e:parent-account',
+      entries: [
+        { ledgerAccountId: '00000000-0000-7000-8000-000000000301', amountAtoms: mxn(10) },
+        { ledgerAccountId: ACCOUNT.opening, amountAtoms: mxn(-10) },
+      ],
+    });
+    assert.equal(status, 422);
+    assert.equal(body.error, 'ACCOUNT_NOT_POSTABLE');
+  });
+});
