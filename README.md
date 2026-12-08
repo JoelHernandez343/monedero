@@ -44,12 +44,14 @@ The commands come in three groups:
 | Group | Commands | For |
 | --- | --- | --- |
 | Interactive | `monedero` | Browsing balances (on any past date), card cycles, spending, MSI and fixed charges, and transactions, page by page; and a form for every movement |
-| Everyday | `balances [--as-of]`, `cards`, `cards edit <card>`, `cycles [<card>]`, `cycles edit <id>`, `spending [--month]`, `schedules`, `transactions`, and the movements: `expense add`, `income add`, `payment add`, `envelope move`, `reimbursement add`, `refund add` | People in a terminal, scripts, and agents |
+| Everyday | `balances [--as-of]`, `cards`, `cards edit <card>`, `cycles [<card>]`, `cycles edit <id>`, `spending [--month]`, `schedules`, `transactions`, `transaction show|reverse|correct|edit <id>`, and the movements: `expense add`, `income add`, `payment add`, `envelope move`, `reimbursement add`, `refund add` | People in a terminal, scripts, and agents |
 | Migration | `migrate import <folder>`, `migrate compare <folder>`, `migrate export [file]` | Moving the spreadsheets into the API; removed once they retire |
 
 `monedero <command> --help` lists a command's options. Every command accepts `--json`: the result goes to stdout as JSON (amounts as strings of atoms), and progress and errors go to stderr. Unknown flags and malformed dates are rejected; usage mistakes exit with code 2, other failures with 1.
 
 Every movement command takes `--key`: running it again with the same key never records the movement twice, so a script or agent can retry safely. A card charge or refund goes to the card cycle of its date; the API creates the cycle from the card's closing day when needed, and `cycles edit` corrects its dates from the statement. A payment applies to one statement: by default the latest closed one with something pending. `expense add --owed-by NAME [--owed AMOUNT]` records a purchase that someone else pays you back, in part or in full; `reimbursement add` records when they do.
+
+Money is never edited in place. `transaction reverse` undoes a transaction with a mirror on its own date, marked as a reversal (what it paid, like an MSI installment, is pending again); `transaction correct` reverses it and records the corrected version; lists hide reversed pairs unless `--all`. `transaction edit` changes only what describes a transaction: description, note, a line's category, or the statement a card payment applies to.
 
 How the workbook maps onto Monedero is personal, so it lives outside git in `data/workbook.json`: file names in an import folder, the credit cards to import (names in the workbook, limits, payment window), and the ledger accounts its columns post to (what can be spent, reserved envelopes, receivables). `mise run setup` creates it from [`data/workbook.example.json`](data/workbook.example.json) for you to fill in. Set `MONEDERO_WORKBOOK` to use another file.
 

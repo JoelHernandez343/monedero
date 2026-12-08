@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PostTransactionInput } from '@monedero/contract';
-import { api, type Account, type CardCycle, type Category, type LedgerAccount, type Party } from './api.ts';
+import { api, type Account, type CardCycle, type Category, type LedgerAccount, type Party, type TransactionDetail } from './api.ts';
 
 // Every kind of movement a person records by hand, shared by the commands and the
 // interactive forms: they only differ in where the values come from (flags or a
@@ -195,3 +195,44 @@ export function refund(catalog: Catalog, m: Common & { amountAtoms: bigint; to: 
 }
 
 export const record = (request: PostTransactionInput) => api.postTransaction(request);
+
+// --- Corrections -------------------------------------------------------------------------
+
+/**
+ * The corrected version of a transaction, to record after reversing it. A new
+ * amount only fits a two-line movement (one side in, one out); anything richer is
+ * reversed and recorded again by hand. A new date lets the API put a card charge
+ * in the cycle of that date; a payment keeps its statement. A bank reference stays
+ * with the original line.
+ */
+export function corrected(original: TransactionDetail, change: { amountAtoms?: bigint | undefined; date?: string | undefined; description?: string | undefined }): PostTransactionInput {
+  if (original.reversal_of_id) throw new Error('This is a reversal; record the original movement again instead');
+  if (change.amountAtoms !== undefined) {
+    positive(change.amountAtoms, 'The new amount');
+    const signs = original.entries.map((e) => BigInt(e.amount_atoms) > 0n);
+    if (original.entries.length !== 2 || signs[0] === signs[1]) {
+      throw new Error(`This transaction has ${original.entries.length} lines; reverse it and record it again`);
+    }
+  }
+  const moved = change.date !== undefined && change.date !== original.effective_date;
+  const keepsCycle = original.transaction_type === 'CARD_PAYMENT';
+  return {
+    type: original.transaction_type as PostTransactionInput['type'],
+    effectiveDate: change.date ?? original.effective_date,
+    description: change.description?.trim() || original.description,
+    ...(original.note ? { note: original.note } : {}),
+    ...(original.merchant_party_id ? { merchantPartyId: original.merchant_party_id } : {}),
+    idempotencyKey: `correction:${original.id}`,
+    ...(original.fulfills_occurrence_id ? { fulfillsOccurrenceId: original.fulfills_occurrence_id } : {}),
+    entries: original.entries.map((e) => {
+      const amount = change.amountAtoms === undefined ? e.amount_atoms : String(BigInt(e.amount_atoms) > 0n ? change.amountAtoms : -change.amountAtoms);
+      return {
+        ledgerAccountId: e.ledger_account_id,
+        amountAtoms: amount,
+        ...(e.category_id ? { categoryId: e.category_id } : {}),
+        ...(e.card_cycle_id && (keepsCycle || !moved) ? { cardCycleId: e.card_cycle_id } : {}),
+        ...(e.memo ? { memo: e.memo } : {}),
+      };
+    }),
+  };
+}

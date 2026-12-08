@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { useState } from 'react';
 import { Text } from 'ink';
 import type { PostTransactionInput } from '@monedero/contract';
-import { api } from '../api.ts';
+import { api, type TransactionDetail } from '../api.ts';
 import { today } from '../dates.ts';
 import { formatAtoms, parseAmountToAtoms } from '../money.ts';
 import {
-  type Catalog, type Choice, cardPayment, cards, cashAccounts, cycleToPay, envelopeMove, envelopes, expense,
+  type Catalog, type Choice, cardPayment, cards, cashAccounts, corrected, cycleToPay, envelopeMove, envelopes, expense,
   expenseCategories, income, incomeSources, loadCatalog, paymentSources, receivables, record, refund, reimbursement,
 } from '../movements.ts';
 import { type Field, Form, type Option, selected, type Values } from './form.tsx';
@@ -331,6 +331,90 @@ export function CycleEditForm({ financialAccountId, onDone }: { financialAccount
         });
         const outside = updated.entries_outside > 0 ? ` (${updated.entries_outside} lines now fall outside it)` : '';
         return `Cycle now ${updated.starts_on} to ${updated.closes_on}, due ${updated.due_on}${outside}`;
+      }}
+    />
+  );
+}
+
+// --- Correcting a transaction ----------------------------------------------------------
+
+/** What describes a transaction: description, note, each category, and a payment's statement. */
+export function EditTransactionForm({ detail, onDone }: { detail: TransactionDetail; onDone: Done }) {
+  const catalog = useApi(() => loadCatalog(), []);
+  const cardLine = detail.transaction_type === 'CARD_PAYMENT' ? detail.entries.find((e) => e.card_cycle_id) : undefined;
+  const card = catalog.data?.accounts.find((a) => a.ledger_account_id === cardLine?.ledger_account_id);
+  const cycles = useApi(() => (card ? api.cardCycles(card.id) : Promise.resolve([])), [card?.id]);
+  const categorized = detail.entries.filter((e) => e.category_id || e.ledger_account_code.startsWith('expense:'));
+  const initial: Values = {
+    description: detail.description,
+    note: detail.note ?? '',
+    ...Object.fromEntries(categorized.map((e) => [`category${e.line_no}`, e.category_id ?? ''])),
+    ...(cardLine ? { cycle: cardLine.card_cycle_id! } : {}),
+  };
+  const [values, setValues] = useState<Values>(initial);
+  if (catalog.error) return <Text color="red">{`Error: ${catalog.error}`}</Text>;
+  if (!catalog.data) return <Text dimColor>Loading…</Text>;
+  const categories = categoryOptions(catalog.data);
+  return (
+    <Form
+      title="EDIT TRANSACTION"
+      fields={[
+        { name: 'description', label: 'Description', kind: 'text' },
+        { name: 'note', label: 'Note', kind: 'text' },
+        ...categorized.map((e): Field => ({ name: `category${e.line_no}`, label: categorized.length > 1 ? `Category ${e.line_no}` : 'Category', kind: 'select', options: categories })),
+        ...(cardLine ? [{ name: 'cycle', label: 'Statement', kind: 'select', options: (cycles.data ?? []).toReversed().map((c) => ({ id: c.id, label: `closes ${c.closes_on}` })) } as Field] : []),
+      ]}
+      values={values}
+      onChange={setValues}
+      onDone={onDone}
+      onSubmit={async () => {
+        const lines = [
+          ...categorized
+            .map((e) => ({ lineNo: e.line_no, categoryId: selected(categories, values[`category${e.line_no}`])!.id, before: e.category_id }))
+            .filter((l) => l.categoryId !== l.before)
+            .map(({ lineNo, categoryId }) => ({ lineNo, categoryId })),
+          ...(cardLine && values.cycle && values.cycle !== cardLine.card_cycle_id ? [{ lineNo: cardLine.line_no, cardCycleId: values.cycle }] : []),
+        ];
+        const changes = {
+          ...(values.description?.trim() && values.description.trim() !== detail.description ? { description: values.description.trim() } : {}),
+          ...((values.note ?? '') !== (detail.note ?? '') ? { note: values.note || null } : {}),
+          lines,
+        };
+        if (!('description' in changes) && !('note' in changes) && lines.length === 0) return 'Nothing changed';
+        await api.editTransaction(detail.id, changes);
+        return 'Edited';
+      }}
+    />
+  );
+}
+
+/** Reverses the transaction and records it again with a new amount, date, or description. */
+export function CorrectTransactionForm({ detail, onDone }: { detail: TransactionDetail; onDone: Done }) {
+  const simple = detail.entries.length === 2;
+  const positiveLine = detail.entries.find((e) => BigInt(e.amount_atoms) > 0n);
+  const [values, setValues] = useState<Values>({
+    amount: simple && positiveLine ? pesos(positiveLine.amount_atoms) : '', date: detail.effective_date, description: detail.description,
+  });
+  return (
+    <Form
+      title="CORRECT TRANSACTION (reversal + corrected version)"
+      fields={[
+        ...(simple ? [{ name: 'amount', label: 'Amount', kind: 'amount' } as Field] : []),
+        { name: 'date', label: 'Date', kind: 'date' },
+        { name: 'description', label: 'Description', kind: 'text' },
+      ]}
+      values={values}
+      onChange={setValues}
+      onDone={onDone}
+      onSubmit={async () => {
+        const newAmount = simple ? amount(values) : undefined;
+        const request = corrected(detail, {
+          amountAtoms: newAmount !== undefined && String(newAmount) !== positiveLine?.amount_atoms ? newAmount : undefined,
+          date: date(values),
+          description: values.description,
+        });
+        const result = await api.correctTransaction(detail.id, { transaction: request });
+        return `Corrected: reversed it and recorded ${result.transactionId.slice(-8)}`;
       }}
     />
   );

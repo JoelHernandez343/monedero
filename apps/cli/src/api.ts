@@ -5,12 +5,12 @@
 // The CLI never touches the database.
 import {
   type CreateCardInput, type CreateCycleInput, type CreateScheduleInput, type PostTransactionInput, responses,
-  type UpdateCardInput, type UpdateCycleInput,
+  type CorrectTransactionInput, type EditTransactionInput, type UpdateCardInput, type UpdateCycleInput,
 } from '@monedero/contract';
 
 export type {
   Account, Balance, Card, CardCycle, CashReportRow, Category, DebtReportRow, Envelope, LedgerAccount, Party, ScheduleSummary,
-  Spending, TransactionSummary,
+  Spending, TransactionDetail, TransactionSummary,
 } from '@monedero/contract';
 
 export class ApiError extends Error {
@@ -61,8 +61,9 @@ export const api = {
   accounts: () => call('GET', '/accounts', responses.account.array()),
   card: (id: string) => call('GET', `/accounts/${id}`, responses.card),
   cardCycles: (accountId: string) => call('GET', `/cards/${accountId}/cycles`, responses.cardCycle.array()),
-  transactions: (params: { limit?: number; offset?: number; from?: string; to?: string } = {}) =>
-    call('GET', `/transactions${query(params)}`, responses.transactionSummary.array()),
+  transactions: (params: { limit?: number; offset?: number; from?: string; to?: string; includeReversed?: boolean } = {}) =>
+    call('GET', `/transactions${query({ ...params, includeReversed: params.includeReversed ? 'true' : undefined })}`, responses.transactionSummary.array()),
+  transaction: (id: string) => call('GET', `/transactions/${id}`, responses.transactionDetail),
   schedules: () => call('GET', '/schedules', responses.scheduleSummary.array()),
   balances: (asOf?: string) => call('GET', `/balances${query({ asOf })}`, responses.balance.array()),
   spending: (month: string) => call('GET', `/spending${query({ month })}`, responses.spending.array()),
@@ -73,6 +74,9 @@ export const api = {
   createCycle: (body: CreateCycleInput) => call('POST', '/card-cycles', responses.cycleCreated, body),
   createSchedule: (body: CreateScheduleInput) => call('POST', '/schedules', responses.scheduleCreated, body),
   postTransaction: (body: PostTransactionInput) => call('POST', '/transactions', responses.transactionPosted, body),
+  reverseTransaction: (id: string) => call('POST', `/transactions/${id}/reverse`, responses.transactionPosted, {}),
+  editTransaction: (id: string, body: EditTransactionInput) => call('PATCH', `/transactions/${id}`, responses.transactionDetail, body),
+  correctTransaction: (id: string, body: CorrectTransactionInput) => call('POST', `/transactions/${id}/correct`, responses.transactionCorrected, body),
   updateCard: (id: string, body: UpdateCardInput) => call('PATCH', `/accounts/${id}`, responses.card, body),
   updateCycle: (id: string, body: UpdateCycleInput) => call('PATCH', `/card-cycles/${id}`, responses.cycleUpdated, body),
 };

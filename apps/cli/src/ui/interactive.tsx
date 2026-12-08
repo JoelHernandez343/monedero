@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput } from 'ink';
 import { apiUrl } from '../api.ts';
 import { CaptureContext } from './hooks.ts';
@@ -43,13 +43,19 @@ export function App() {
   const [menuIndex, setMenuIndex] = useState(0);
   const [open, setOpen] = useState<Entry>();
   const [notice, setNotice] = useState<string>();
-  // A form opened inside a view: it gets every key, and esc closes it.
-  const [captured, setCaptured] = useState<{ close: () => void }>();
+  // Things opened inside a view (a detail, a form) get every key; esc closes the innermost.
+  const captures = useRef<(() => void)[]>([]);
+  const capture = useMemo(() => ({
+    push: (close: () => void) => {
+      captures.current = [...captures.current, close];
+      return () => { captures.current = captures.current.filter((c) => c !== close); };
+    },
+  }), []);
 
   // Views and forms read their own keys; this handles going back and quitting.
   useInput((input, key) => {
-    if (captured) {
-      if (key.escape) captured.close();
+    if (captures.current.length > 0) {
+      if (key.escape) captures.current.at(-1)!();
       return;
     }
     if (open?.form) {
@@ -77,7 +83,7 @@ export function App() {
         <Text dimColor>{`  ${apiUrl()}`}</Text>
       </Box>
       {notice && !open && <Box marginBottom={1}><Text color="green">{`✓ ${notice}`}</Text></Box>}
-      <CaptureContext.Provider value={(close) => setCaptured(close ? { close } : undefined)}>
+      <CaptureContext.Provider value={capture}>
         {open ? open.render((message) => { setNotice(message); setOpen(undefined); }) : <Menu index={menuIndex} />}
       </CaptureContext.Provider>
     </Box>

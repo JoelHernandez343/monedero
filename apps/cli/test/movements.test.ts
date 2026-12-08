@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { CardCycle } from '../src/api.ts';
 import {
-  type Catalog, cardPayment, cards, cashAccounts, cycleToPay, envelopeMove, envelopes, expense, receivables, refund,
+  type Catalog, cardPayment, cards, cashAccounts, corrected, cycleToPay, envelopeMove, envelopes, expense, receivables, refund,
 } from '../src/movements.ts';
 
 const id = (n: number) => `00000000-0000-7000-8000-${String(n).padStart(12, '0')}`;
@@ -83,5 +83,39 @@ describe('cycleToPay', () => {
     expect(cycleToPay(cycles, '2026-11-20')?.closes_on).toBe('2026-10-05');
     expect(cycleToPay(cycles, '2026-12-10')?.closes_on).toBe('2026-12-05');
     expect(cycleToPay(cycles, '2026-10-01')).toBeUndefined();
+  });
+});
+
+describe('corrected', () => {
+  const detail = (over: Partial<Parameters<typeof corrected>[0]> = {}): Parameters<typeof corrected>[0] => ({
+    id: id(900), workspace_id: id(1), transaction_type: 'PURCHASE', status: 'POSTED', reality: 'ACTUAL', scenario_id: null,
+    occurred_at: '2026-11-20T00:00:00Z', effective_date: '2026-11-20', description: 'Groceries', merchant_party_id: null,
+    note: null, reversal_of_id: null, reversed_by_id: null, fulfills_occurrence_id: id(700), idempotency_key: 'k',
+    created_at: '2026-11-20T00:00:00Z', posted_at: '2026-11-20T00:00:00Z', edited_at: null, created_by: null,
+    entries: [
+      { line_no: 1, ledger_account_id: id(307), ledger_account_code: 'expense:general', category_id: id(401), card_cycle_id: null, amount_atoms: '1000', memo: null, external_ref: null },
+      { line_no: 2, ledger_account_id: id(305), ledger_account_code: 'liability:card:card-a', category_id: null, card_cycle_id: id(501), amount_atoms: '-1000', memo: null, external_ref: 'REF-1' },
+    ],
+    ...over,
+  });
+
+  test('changes the amount of a two-line movement and pays the same installment again', () => {
+    const request = corrected(detail(), { amountAtoms: 1500n });
+    expect(request.idempotencyKey).toBe(`correction:${id(900)}`);
+    expect(request.fulfillsOccurrenceId).toBe(id(700));
+    expect(request.entries.map((e) => [e.amountAtoms, e.cardCycleId])).toEqual([['1500', undefined], ['-1500', id(501)]]);
+    expect(request.entries.some((e) => 'externalRef' in e)).toBe(false);
+  });
+
+  test('lets the API pick the cycle of a new date for a charge', () => {
+    const request = corrected(detail(), { date: '2026-12-20' });
+    expect(request.effectiveDate).toBe('2026-12-20');
+    expect(request.entries[1]!.cardCycleId).toBeUndefined();
+  });
+
+  test('refuses a new amount for richer movements and corrections of reversals', () => {
+    const three = detail({ entries: [...detail().entries, { ...detail().entries[0]!, line_no: 3 }] });
+    expect(() => corrected(three, { amountAtoms: 5n })).toThrow('has 3 lines');
+    expect(() => corrected(detail({ reversal_of_id: id(1) }), { date: '2026-12-01' })).toThrow('reversal');
   });
 });

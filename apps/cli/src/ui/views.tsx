@@ -3,7 +3,8 @@ import { Box, Text, useInput } from 'ink';
 import { api, type Balance, type DebtReportRow, type ScheduleSummary } from '../api.ts';
 import { addMonths, today } from '../dates.ts';
 import { formatAtoms } from '../money.ts';
-import { CardEditForm, CycleEditForm } from './forms.tsx';
+import { loadCatalog } from '../movements.ts';
+import { CardEditForm, CorrectTransactionForm, CycleEditForm, EditTransactionForm } from './forms.tsx';
 import { pageOf, useApi, useCapture } from './hooks.ts';
 import { Table } from './table.tsx';
 
@@ -259,31 +260,103 @@ export function SchedulesView() {
   );
 }
 
-// --- Transactions: 24 per page, paged by the API -------------------------------------------
+// --- Transactions: 24 per page, a cursor, and a detail to fix one -----------------------------
 
 const TRANSACTIONS_PER_PAGE = 24;
 
 export function TransactionsView() {
-  const [page, setPage] = usePaging();
+  const [version, setVersion] = useState(0);
+  const [page, setPage] = useState(0);
+  const [cursor, setCursor] = useState(0);
+  const [all, setAll] = useState(false);
+  const [openId, setOpenId] = useState<string>();
+  const [notice, setNotice] = useState<string>();
   // One extra row says whether an older page exists.
   const { data, error } = useApi(
-    () => api.transactions({ limit: TRANSACTIONS_PER_PAGE + 1, offset: page * TRANSACTIONS_PER_PAGE }),
-    [page],
+    () => api.transactions({ limit: TRANSACTIONS_PER_PAGE + 1, offset: page * TRANSACTIONS_PER_PAGE, includeReversed: all }),
+    [page, all, version],
   );
+  const rows = (data ?? []).slice(0, TRANSACTIONS_PER_PAGE);
   const hasOlder = (data?.length ?? 0) > TRANSACTIONS_PER_PAGE;
-  // Stay on the last page when ↓ goes past it.
-  if (data && data.length === 0 && page > 0) setPage(page - 1);
+  const at = Math.min(cursor, Math.max(rows.length - 1, 0));
+  useCapture(openId ? () => setOpenId(undefined) : undefined);
+  // ↑↓ move the cursor and cross into the next or previous page; ←→ jump a page.
+  useInput((input, key) => {
+    const go = (nextPage: number, nextCursor: number) => { setPage(nextPage); setCursor(nextCursor); };
+    if (key.downArrow) (at < rows.length - 1 ? setCursor(at + 1) : hasOlder && go(page + 1, 0));
+    if (key.upArrow) (at > 0 ? setCursor(at - 1) : page > 0 && go(page - 1, TRANSACTIONS_PER_PAGE - 1));
+    if (key.rightArrow && hasOlder) go(page + 1, 0);
+    if (key.leftArrow && page > 0) go(page - 1, 0);
+    if (input === 'a') { setAll((shown) => !shown); go(0, 0); }
+    if (key.return && rows[at]) { setNotice(undefined); setOpenId(rows[at].id); }
+  }, { isActive: !openId });
+
+  if (openId) {
+    return <TransactionDetailView id={openId} onClose={(message) => { setOpenId(undefined); setNotice(message); setVersion((v) => v + 1); }} />;
+  }
   return (
     <Loading error={error}>
+      {notice && <Text color="green">{`✓ ${notice}`}</Text>}
       {data && (
-        <Table title={`TRANSACTIONS, NEWEST FIRST  page ${page + 1}${hasOlder ? '' : ' (oldest)'}`} rows={data.slice(0, TRANSACTIONS_PER_PAGE)} columns={[
+        <Table title={`TRANSACTIONS, NEWEST FIRST  page ${page + 1}${hasOlder ? '' : ' (oldest)'}${all ? ' · with reversed' : ''}`} rows={rows} columns={[
+          { header: '', width: 1, value: (t) => (t.id === rows[at]?.id ? '❯' : ''), color: () => 'cyan' },
           { header: 'Date', width: 10, value: (t) => t.effective_date },
           { header: 'Type', width: 17, value: (t) => t.transaction_type },
           { header: 'Amount', width: 13, align: 'right', value: (t) => formatAtoms(t.amount_atoms) },
-          { header: 'Description', width: 60, value: (t) => t.description },
+          { header: '', width: 8, value: (t) => (t.reversal_of_id ? 'reversal' : t.reversed_by_id ? 'reversed' : ''), color: () => 'gray' },
+          { header: 'Description', width: 56, value: (t) => t.description },
         ]} />
       )}
-      <Footer keys={`↓↑ older/newer · ${BACK}`} />
+      <Footer keys={`↑↓ move · ←→ page · enter open · a ${all ? 'hide' : 'show'} reversed · ${BACK}`} />
+    </Loading>
+  );
+}
+
+/** One transaction with its lines; r reverses it, e edits what describes it, c corrects it. */
+function TransactionDetailView({ id, onClose }: { id: string; onClose: (message?: string) => void }) {
+  const detail = useApi(() => api.transaction(id), [id]);
+  const catalog = useApi(() => loadCatalog(), []);
+  const [mode, setMode] = useState<'view' | 'confirm' | 'edit' | 'correct'>('view');
+  const [failure, setFailure] = useState<string>();
+  useCapture(mode === 'edit' || mode === 'correct' ? () => setMode('view') : undefined);
+  const t = detail.data;
+  const fixable = t && !t.reversal_of_id && !t.reversed_by_id;
+  useInput((input) => {
+    if (mode === 'confirm') {
+      if (input === 'y') api.reverseTransaction(id).then(() => onClose('Reversed'), (error: Error) => { setFailure(error.message); setMode('view'); });
+      if (input === 'n') setMode('view');
+      return;
+    }
+    if (!fixable) return;
+    if (input === 'r') setMode('confirm');
+    if (input === 'e') setMode('edit');
+    if (input === 'c') setMode('correct');
+  }, { isActive: mode === 'view' || mode === 'confirm' });
+
+  if (t && mode === 'edit') return <EditTransactionForm detail={t} onDone={(message) => onClose(message)} />;
+  if (t && mode === 'correct') return <CorrectTransactionForm detail={t} onDone={(message) => onClose(message)} />;
+  const categoryName = (categoryId: string | null) => catalog.data?.categories.find((c) => c.id === categoryId)?.display_name ?? '';
+  return (
+    <Loading error={detail.error}>
+      {t && (
+        <Box flexDirection="column">
+          <Text bold color="cyan">{t.description}</Text>
+          <Text dimColor>{`${t.transaction_type} · ${t.effective_date}${t.edited_at ? ` · edited ${t.edited_at.slice(0, 10)}` : ''}`}</Text>
+          {t.reversal_of_id && <Text color="yellow">This is a reversal: it undoes another transaction</Text>}
+          {t.reversed_by_id && <Text color="yellow">Reversed: a reversal undoes it</Text>}
+          {t.fulfills_occurrence_id && <Text dimColor>Pays a scheduled MSI installment or fixed charge</Text>}
+          {t.note && <Text>{`Note: ${t.note}`}</Text>}
+          <Table rows={t.entries} columns={[
+            { header: 'Line', width: 4, align: 'right', value: (e) => String(e.line_no) },
+            { header: 'Account', width: 34, value: (e) => e.ledger_account_code },
+            { header: 'Amount', width: 14, align: 'right', value: (e) => formatAtoms(e.amount_atoms) },
+            { header: 'Category', width: 24, value: (e) => categoryName(e.category_id) },
+          ]} />
+          {failure && <Text color="red">{failure}</Text>}
+          {mode === 'confirm' && <Box marginTop={1}><Text color="yellow">Reverse this transaction on its own date? y / n</Text></Box>}
+        </Box>
+      )}
+      <Footer keys={fixable ? 'r reverse · e edit · c correct (reversal + corrected version) · esc back' : 'esc back'} />
     </Loading>
   );
 }

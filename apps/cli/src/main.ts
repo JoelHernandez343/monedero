@@ -12,6 +12,7 @@ Usage:
   monedero spending                Spending by category in a month
   monedero schedules               MSI to pay and active fixed charges
   monedero transactions            Latest transactions
+  monedero transaction <action>    Show, reverse, correct, or edit a transaction
   monedero expense add             Record an expense (or a purchase someone owes you)
   monedero income add              Record income, e.g. the fortnight's salary
   monedero payment add             Pay a card statement
@@ -35,6 +36,7 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
   spending: async () => (await import('./commands/spending.tsx')).spending,
   schedules: async () => (await import('./commands/schedules.tsx')).schedules,
   transactions: async () => (await import('./commands/transactions.tsx')).transactions,
+  transaction: async () => (await import('./commands/transaction.tsx')).transaction,
   expense: async () => (await import('./commands/expense.ts')).expense,
   income: async () => (await import('./commands/income.ts')).income,
   payment: async () => (await import('./commands/payment.ts')).payment,
