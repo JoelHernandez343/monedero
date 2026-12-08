@@ -138,7 +138,7 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
 
   // Creates the occurrences of recurring rules up to a date (nothing is charged).
   app.post('/schedules/sync', zValidator('json', requests.scheduleHorizon), async (c) => {
-    return c.json({ generated: await syncRecurring(db, workspaceId, c.req.valid('json').until) });
+    return c.json({ generated: await syncRecurring(db, workspaceId, c.req.valid('json').until) } satisfies Body<typeof responses.schedulesSynced>);
   });
 
   // Charges what is due up to a date: MSI installments and automatic fixed charges.
@@ -158,7 +158,7 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
 
   // What is not paid yet will not be charged; what was paid stays.
   app.post('/schedules/:id/cancel', async (c) => {
-    return c.json({ cancelledOccurrences: await cancelSchedule(db, workspaceId, c.req.param('id')) });
+    return c.json({ cancelledOccurrences: await cancelSchedule(db, workspaceId, c.req.param('id')) } satisfies Body<typeof responses.scheduleCancelled>);
   });
 
   app.get('/occurrences', zValidator('query', requests.occurrencesQuery), async (c) => {

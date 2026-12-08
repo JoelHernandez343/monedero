@@ -2,7 +2,9 @@ import { useMemo, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput } from 'ink';
 import { apiUrl } from '../api.ts';
 import { CaptureContext } from './hooks.ts';
-import { EnvelopeForm, ExpenseForm, IncomeForm, PaymentForm, RefundForm, ReimbursementForm } from './forms.tsx';
+import {
+  ChargeDueForm, EnvelopeForm, ExpenseForm, FixedChargeForm, IncomeForm, MsiForm, PaymentForm, RefundForm, ReimbursementForm,
+} from './forms.tsx';
 import { BalancesView, CardsView, SchedulesView, SpendingView, TransactionsView } from './views.tsx';
 
 type Done = (message: string) => void;
@@ -21,6 +23,9 @@ const MENU: Entry[] = [
   { label: 'Move between envelopes', hint: 'Set aside savings, or take it out', form: true, render: (done) => <EnvelopeForm onDone={done} /> },
   { label: 'Someone pays you back', hint: 'What they owed you', form: true, render: (done) => <ReimbursementForm onDone={done} /> },
   { label: 'Record a refund', hint: 'Money returned for a purchase', form: true, render: (done) => <RefundForm onDone={done} /> },
+  { label: 'Buy on MSI', hint: 'Interest-free installments, charged cycle by cycle', form: true, render: (done) => <MsiForm onDone={done} /> },
+  { label: 'Add a fixed charge', hint: 'Monthly, automatic or paid by hand', form: true, render: (done) => <FixedChargeForm onDone={done} /> },
+  { label: 'Charge what is due', hint: 'MSI installments and automatic fixed charges up to a date', form: true, render: (done) => <ChargeDueForm onDone={done} /> },
 ];
 
 function Menu({ index }: { index: number }) {

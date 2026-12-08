@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { PostTransactionInput } from '@monedero/contract';
-import { api, type Account, type CardCycle, type Category, type LedgerAccount, type Party, type TransactionDetail } from './api.ts';
+import type { CreateScheduleInput, PostTransactionInput } from '@monedero/contract';
+import { api, type Account, type CardCycle, type Category, type LedgerAccount, type Occurrence, type Party, type TransactionDetail } from './api.ts';
 
 // Every kind of movement a person records by hand, shared by the commands and the
 // interactive forms: they only differ in where the values come from (flags or a
@@ -110,6 +110,8 @@ function positive(amount: bigint, what = 'The amount') {
  */
 export function expense(catalog: Catalog, m: Common & {
   amountAtoms: bigint; source: Choice; categoryId?: string | undefined; owed?: { receivable: Choice; amountAtoms: bigint } | undefined;
+  /** The fixed charge (scheduled occurrence) this expense pays, if any. */
+  paysOccurrenceId?: string | undefined;
 }): PostTransactionInput {
   positive(m.amountAtoms);
   const owed = m.owed?.amountAtoms ?? 0n;
@@ -121,6 +123,7 @@ export function expense(catalog: Catalog, m: Common & {
   const fallback = spent === 0n ? `Purchase for ${m.owed!.receivable.label}` : category?.display_name ?? 'Expense';
   return {
     ...header(card ? 'PURCHASE' : 'CASH_EXPENSE', m, fallback),
+    ...(m.paysOccurrenceId ? { fulfillsOccurrenceId: m.paysOccurrenceId } : {}),
     entries: [
       ...(spent > 0n ? [{ ledgerAccountId: expenseAccount(catalog), amountAtoms: atoms(spent), categoryId: m.categoryId! }] : []),
       ...(owed > 0n ? [{ ledgerAccountId: m.owed!.receivable.ledgerAccountId, amountAtoms: atoms(owed) }] : []),
@@ -235,4 +238,73 @@ export function corrected(original: TransactionDetail, change: { amountAtoms?: b
       };
     }),
   };
+}
+
+// --- Schedules --------------------------------------------------------------------------
+
+/** Accounts a schedule can charge: cards and cash accounts, by their financial account. */
+export const scheduleAccounts = (catalog: Catalog) => [...cards(catalog), ...cashAccounts(catalog)];
+
+/** A purchase on interest-free installments: the API schedules them from the card's cycles. */
+export function msiPurchase(m: { card: CardChoice; concept: string; totalAtoms: bigint; installments: number; date: string; key?: string | undefined }): CreateScheduleInput {
+  positive(m.totalAtoms, 'The total');
+  if (!Number.isInteger(m.installments) || m.installments < 2) throw new Error('An MSI purchase needs at least 2 installments');
+  return {
+    type: 'INSTALLMENT',
+    idempotencyKey: m.key ?? `cli:${randomUUID()}`,
+    accountId: m.card.financialAccountId,
+    concept: m.concept,
+    status: 'ACTIVE',
+    startsOn: m.date,
+    installment: { totalAtoms: String(m.totalAtoms), installmentCount: m.installments },
+  };
+}
+
+/** A monthly fixed charge. Automatic ones are charged by charge-due; the rest wait to be paid by hand. */
+export function fixedCharge(m: {
+  account: { financialAccountId: string }; concept: string; amountAtoms: bigint; day?: number | undefined; autoPay: boolean;
+  sharedWith?: { partyId: string; numerator: number; denominator: number } | undefined; startsOn: string; key?: string | undefined;
+}): CreateScheduleInput {
+  positive(m.amountAtoms);
+  if (m.day !== undefined && (m.day < 1 || m.day > 31)) throw new Error('The day must be between 1 and 31');
+  if (m.sharedWith && (m.sharedWith.numerator < 1 || m.sharedWith.numerator > m.sharedWith.denominator)) throw new Error('The share must be a fraction like 1/2');
+  return {
+    type: 'RECURRING',
+    idempotencyKey: m.key ?? `cli:${randomUUID()}`,
+    accountId: m.account.financialAccountId,
+    concept: m.concept,
+    status: 'ACTIVE',
+    startsOn: m.startsOn,
+    recurring: {
+      direction: 'OUTFLOW', cadence: 'MONTHLY', expectedAtoms: String(m.amountAtoms), autoPay: m.autoPay,
+      ...(m.day ? { expectedDay: m.day } : {}),
+      ...(m.sharedWith ? { sharedWithPartyId: m.sharedWith.partyId, shareNumerator: m.sharedWith.numerator, shareDenominator: m.sharedWith.denominator } : {}),
+    },
+  };
+}
+
+/** Fixed charges waiting to be paid by hand, near a date. */
+export const openFixedCharges = (occurrences: Occurrence[], date: string, days = 10) => {
+  const distance = (o: Occurrence) => Math.abs(Date.parse(o.due_on) - Date.parse(date)) / 86_400_000;
+  return occurrences
+    .filter((o) => o.state === 'SCHEDULED' && o.schedule_type === 'RECURRING' && o.direction === 'OUTFLOW' && distance(o) <= days)
+    .toSorted((a, b) => distance(a) - distance(b));
+};
+
+const words = (text: string) => new Set(text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
+
+/**
+ * The fixed charge an expense most likely pays: open, due within 10 days of it,
+ * and sharing a word with its description or close to its expected amount. Only
+ * a suggestion; the person confirms it.
+ */
+export function suggestFixedCharge(occurrences: Occurrence[], e: { date: string; amountAtoms: bigint; description?: string | undefined }) {
+  const said = words(e.description ?? '');
+  const scored = openFixedCharges(occurrences, e.date).map((o) => {
+    const expected = BigInt(o.expected_atoms);
+    const gap = expected > e.amountAtoms ? expected - e.amountAtoms : e.amountAtoms - expected;
+    const named = [...words(o.concept)].some((w) => said.has(w));
+    return { o, score: (named ? 2 : 0) + (gap * 20n <= expected ? 1 : 0) };
+  });
+  return scored.filter((s) => s.score > 0).toSorted((a, b) => b.score - a.score)[0]?.o;
 }

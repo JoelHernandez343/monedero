@@ -4,12 +4,12 @@
 // up here as a type error or a clear message, never as a silently wrong value.
 // The CLI never touches the database.
 import {
-  type CreateCardInput, type CreateCycleInput, type CreateScheduleInput, type PostTransactionInput, responses,
-  type CorrectTransactionInput, type EditTransactionInput, type UpdateCardInput, type UpdateCycleInput,
+  type CreateCardInput, type CreateCycleInput, type PostTransactionInput, responses,
+  type CorrectTransactionInput, type CreateScheduleInput as ScheduleInput, type EditTransactionInput, type UpdateCardInput, type UpdateCycleInput,
 } from '@monedero/contract';
 
 export type {
-  Account, Balance, Card, CardCycle, CashReportRow, Category, DebtReportRow, Envelope, LedgerAccount, Party, ScheduleSummary,
+  Account, Balance, Card, CardCycle, ChargeDueResult, Occurrence, CashReportRow, Category, DebtReportRow, Envelope, LedgerAccount, Party, ScheduleSummary,
   Spending, TransactionDetail, TransactionSummary,
 } from '@monedero/contract';
 
@@ -65,6 +65,8 @@ export const api = {
     call('GET', `/transactions${query({ ...params, includeReversed: params.includeReversed ? 'true' : undefined })}`, responses.transactionSummary.array()),
   transaction: (id: string) => call('GET', `/transactions/${id}`, responses.transactionDetail),
   schedules: () => call('GET', '/schedules', responses.scheduleSummary.array()),
+  occurrences: (params: { state?: string; from?: string; to?: string } = {}) =>
+    call('GET', `/occurrences${query(params)}`, responses.scheduledOccurrence.array()),
   balances: (asOf?: string) => call('GET', `/balances${query({ asOf })}`, responses.balance.array()),
   spending: (month: string) => call('GET', `/spending${query({ month })}`, responses.spending.array()),
   cashReport: () => call('GET', '/reports/cash', responses.cashReportRow.array()),
@@ -72,7 +74,10 @@ export const api = {
 
   createCard: (body: CreateCardInput) => call('POST', '/accounts', responses.cardCreated, body),
   createCycle: (body: CreateCycleInput) => call('POST', '/card-cycles', responses.cycleCreated, body),
-  createSchedule: (body: CreateScheduleInput) => call('POST', '/schedules', responses.scheduleCreated, body),
+  createSchedule: (body: ScheduleInput) => call('POST', '/schedules', responses.scheduleCreated, body),
+  syncSchedules: (until: string) => call('POST', '/schedules/sync', responses.schedulesSynced, { until }),
+  chargeDue: (until: string) => call('POST', '/schedules/charge-due', responses.chargeDueResult, { until }),
+  cancelSchedule: (id: string) => call('POST', `/schedules/${id}/cancel`, responses.scheduleCancelled, {}),
   postTransaction: (body: PostTransactionInput) => call('POST', '/transactions', responses.transactionPosted, body),
   reverseTransaction: (id: string) => call('POST', `/transactions/${id}/reverse`, responses.transactionPosted, {}),
   editTransaction: (id: string, body: EditTransactionInput) => call('PATCH', `/transactions/${id}`, responses.transactionDetail, body),

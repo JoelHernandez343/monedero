@@ -1,7 +1,9 @@
 import { required, UsageError } from '../cli.ts';
+import { api } from '../api.ts';
+import { addDays } from '../dates.ts';
 import { formatAtoms } from '../money.ts';
-import { expense as buildExpense, expenseCategories, paymentSources, receivables } from '../movements.ts';
-import { amountOption, choose, COMMON_HELP, runMovement, subcommand, text } from './movement.ts';
+import { expense as buildExpense, expenseCategories, openFixedCharges, paymentSources, receivables, suggestFixedCharge } from '../movements.ts';
+import { amountOption, choose, COMMON_HELP, fixedChargeNamed, runMovement, subcommand, text } from './movement.ts';
 
 const usage = `Usage: monedero expense add --amount AMOUNT --account NAME (--category NAME | --owed-by NAME)
                             [--owed AMOUNT] [--date D] [--description TEXT] [--key KEY] [--json]
@@ -12,11 +14,17 @@ cycle of its date.
   --category     what it was, by name or code (e.g. FOOD)
   --owed-by      someone who will pay you back part or all of it
   --owed         how much of it they owe (default: all of it)
+  --pays         the fixed charge it pays (by concept), e.g. a bill paid by hand
 ${COMMON_HELP}`;
 
 export const expense = subcommand('add', usage, (args, output) => runMovement(args, output, usage, {
-  account: { type: 'string' }, category: { type: 'string' }, 'owed-by': { type: 'string' }, owed: { type: 'string' },
+  account: { type: 'string' }, category: { type: 'string' }, 'owed-by': { type: 'string' }, owed: { type: 'string' }, pays: { type: 'string' },
 }, async ({ values, catalog, amountAtoms, date }) => {
+  // Fixed charges exist month by month: make sure this month's is there.
+  await api.syncSchedules(addDays(date, 31));
+  const open = openFixedCharges(await api.occurrences({ state: 'SCHEDULED' }), date, 45);
+  const pays = text(values.pays) ? fixedChargeNamed(open, text(values.pays)!) : undefined;
+  const suggestion = pays ? undefined : suggestFixedCharge(open, { date, amountAtoms, description: text(values.description) });
   const source = choose(paymentSources(catalog), required(text(values.account), '--account', usage), 'account');
   const owedBy = text(values['owed-by']);
   const owedAtoms = text(values.owed) === undefined ? amountAtoms : amountOption(text(values.owed), usage);
@@ -26,11 +34,13 @@ export const expense = subcommand('add', usage, (args, output) => runMovement(ar
   if (!categoryName && (!owed || owed.amountAtoms < amountAtoms)) throw new UsageError(`Missing --category\n\n${usage}`);
   const category = categoryName ? choose(expenseCategories(catalog), categoryName, 'category') : undefined;
   return {
-    request: buildExpense(catalog, { date, description: text(values.description), key: text(values.key), amountAtoms, source, categoryId: category?.id, owed }),
+    request: buildExpense(catalog, { date, description: text(values.description), key: text(values.key), amountAtoms, source, categoryId: category?.id, owed, paysOccurrenceId: pays?.id }),
     details: {
       on: source.label,
       ...(category ? { category: category.label } : {}),
       ...(owed ? { 'owed by': `${owed.receivable.label} (${owed.amountAtoms === amountAtoms ? 'all of it' : formatAtoms(owed.amountAtoms)})` } : {}),
+      ...(pays ? { pays: `${pays.concept} due ${pays.due_on}` } : {}),
+      ...(suggestion ? { tip: `looks like ${suggestion.concept} due ${suggestion.due_on}; link it with: transaction edit <id> --pays "${suggestion.concept}"` } : {}),
     },
   };
 }));

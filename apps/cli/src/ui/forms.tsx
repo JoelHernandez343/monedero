@@ -3,10 +3,11 @@ import { useState } from 'react';
 import { Text } from 'ink';
 import type { PostTransactionInput } from '@monedero/contract';
 import { api, type TransactionDetail } from '../api.ts';
-import { today } from '../dates.ts';
+import { addDays, today } from '../dates.ts';
 import { formatAtoms, parseAmountToAtoms } from '../money.ts';
 import {
-  type Catalog, type Choice, cardPayment, cards, cashAccounts, corrected, cycleToPay, envelopeMove, envelopes, expense,
+  type Catalog, type Choice, cardPayment, cards, cashAccounts, corrected, cycleToPay, fixedCharge, msiPurchase, openFixedCharges,
+  scheduleAccounts, suggestFixedCharge, envelopeMove, envelopes, expense,
   expenseCategories, income, incomeSources, loadCatalog, paymentSources, receivables, record, refund, reimbursement,
 } from '../movements.ts';
 import { type Field, Form, type Option, selected, type Values } from './form.tsx';
@@ -82,6 +83,24 @@ function MovementForm({ title, onDone, onValues, initial = {}, fields, build }: 
 }
 
 export function ExpenseForm({ onDone }: { onDone: Done }) {
+  // Fixed charges waiting to be paid by hand, to suggest the one this expense pays.
+  const occurrences = useApi(async () => {
+    await api.syncSchedules(addDays(today(), 31));
+    return api.occurrences({ state: 'SCHEDULED' });
+  }, []);
+  const paysOptions = (values: Values): Option[] => {
+    const date = values.date ?? today();
+    const open = openFixedCharges(occurrences.data ?? [], date, 45);
+    const amountAtoms = parseAmountToAtoms(values.amount ?? '') ?? 0n;
+    const suggestion = suggestFixedCharge(open, { date, amountAtoms, description: values.description });
+    const label = (o: (typeof open)[number]) => `${o.concept} · due ${o.due_on} · ${formatAtoms(o.expected_atoms)}${o === suggestion ? '  (suggested)' : ''}`;
+    // The suggestion comes first, so it is chosen until the person picks otherwise.
+    return [
+      ...(suggestion ? [{ id: suggestion.id, label: label(suggestion) }] : []),
+      { id: NONE, label: '— no fixed charge —' },
+      ...open.filter((o) => o !== suggestion).map((o) => ({ id: o.id, label: label(o) })),
+    ];
+  };
   return (
     <MovementForm
       title="RECORD AN EXPENSE"
@@ -94,9 +113,11 @@ export function ExpenseForm({ onDone }: { onDone: Done }) {
         ...(values.owedBy ? [{ name: 'owed', label: 'Owed amount', kind: 'amount', placeholder: '(all of it)' } as Field] : []),
         DESCRIPTION,
         DATE,
+        ...(paysOptions(values).length > 1 ? [{ name: 'pays', label: 'Pays', kind: 'select', options: paysOptions(values) } as Field] : []),
       ]}
       build={(catalog, values) => {
         const total = amount(values);
+        const pays = selected(paysOptions(values), values.pays);
         const receivable = values.owedBy ? pickChoice(receivables(catalog), values.owedBy) : undefined;
         const category = selected(categoryOptions(catalog), values.category);
         return expense(catalog, {
@@ -105,6 +126,7 @@ export function ExpenseForm({ onDone }: { onDone: Done }) {
           source: pickChoice(paymentSources(catalog), values.account)!,
           categoryId: values.category === NONE ? undefined : category?.id,
           owed: receivable ? { receivable, amountAtoms: values.owed ? amount(values, 'owed') : total } : undefined,
+          paysOccurrenceId: pays?.id || undefined,
         });
       }}
     />
@@ -415,6 +437,107 @@ export function CorrectTransactionForm({ detail, onDone }: { detail: Transaction
         });
         const result = await api.correctTransaction(detail.id, { transaction: request });
         return `Corrected: reversed it and recorded ${result.transactionId.slice(-8)}`;
+      }}
+    />
+  );
+}
+
+// --- MSI and fixed charges --------------------------------------------------------------
+
+function useScheduleForm() {
+  const catalog = useApi(() => loadCatalog(), []);
+  const [values, setValues] = useState<Values>({ date: today() });
+  const [key] = useState(() => `cli:${randomUUID()}`);
+  return { catalog, values, setValues, key };
+}
+
+export function MsiForm({ onDone }: { onDone: Done }) {
+  const { catalog, values, setValues, key } = useScheduleForm();
+  if (catalog.error) return <Text color="red">{`Error: ${catalog.error}`}</Text>;
+  if (!catalog.data) return <Text dimColor>Loading…</Text>;
+  const data = catalog.data;
+  return (
+    <Form
+      title="BUY ON INTEREST-FREE INSTALLMENTS (MSI)"
+      fields={[
+        { name: 'card', label: 'Card', kind: 'select', options: accountOptions(cards(data)) },
+        { name: 'concept', label: 'Concept', kind: 'text' },
+        { name: 'total', label: 'Total', kind: 'amount' },
+        { name: 'installments', label: 'Installments', kind: 'text', placeholder: 'e.g. 12' },
+        DATE,
+      ]}
+      values={values}
+      onChange={setValues}
+      onDone={onDone}
+      onSubmit={async () => {
+        if (!values.concept?.trim()) throw new Error('Give a concept');
+        const request = msiPurchase({
+          card: pickChoice(cards(data), values.card)!, concept: values.concept.trim(), totalAtoms: amount(values, 'total'),
+          installments: Number(values.installments), date: date(values), key,
+        });
+        const created = await api.createSchedule(request);
+        return `${created.created ? 'Created' : 'Already created'}: ${request.concept}, ${created.occurrences.length} installments (charged by "Charge what is due")`;
+      }}
+    />
+  );
+}
+
+export function FixedChargeForm({ onDone }: { onDone: Done }) {
+  const { catalog, values, setValues, key } = useScheduleForm();
+  if (catalog.error) return <Text color="red">{`Error: ${catalog.error}`}</Text>;
+  if (!catalog.data) return <Text dimColor>Loading…</Text>;
+  const data = catalog.data;
+  const people = [{ id: NONE, label: '— nobody —' }, ...data.parties.filter((p) => p.kind !== 'SELF' && p.kind !== 'INSTITUTION' && p.kind !== 'MERCHANT').map((p) => ({ id: p.id, label: p.display_name }))];
+  return (
+    <Form
+      title="ADD A FIXED CHARGE"
+      fields={[
+        { name: 'concept', label: 'Concept', kind: 'text' },
+        { name: 'amount', label: 'Monthly amount', kind: 'amount' },
+        { name: 'account', label: 'Charged to', kind: 'select', options: accountOptions(scheduleAccounts(data)) },
+        { name: 'day', label: 'Day of month', kind: 'text', placeholder: '1-31 (optional)' },
+        { name: 'autoPay', label: 'Charged', kind: 'select', options: [{ id: 'yes', label: 'automatically' }, { id: 'no', label: 'by hand (I pay it with any account)' }] },
+        { name: 'shared', label: 'Shared with', kind: 'select', options: people },
+        ...(values.shared ? [{ name: 'share', label: 'Their share', kind: 'text', placeholder: '1/2' } as Field] : []),
+      ]}
+      values={values}
+      onChange={setValues}
+      onDone={onDone}
+      onSubmit={async () => {
+        if (!values.concept?.trim()) throw new Error('Give a concept');
+        const [numerator, denominator] = (values.share || '1/2').split('/').map(Number);
+        const request = fixedCharge({
+          account: pickChoice(scheduleAccounts(data), values.account)!,
+          concept: values.concept.trim(),
+          amountAtoms: amount(values),
+          day: values.day ? Number(values.day) : undefined,
+          autoPay: (values.autoPay ?? 'yes') === 'yes',
+          sharedWith: values.shared ? { partyId: values.shared, numerator: numerator ?? 1, denominator: denominator ?? 2 } : undefined,
+          startsOn: addDays(today(), 1),
+          key,
+        });
+        const created = await api.createSchedule(request);
+        return `${created.created ? 'Created' : 'Already created'}: ${request.concept}`;
+      }}
+    />
+  );
+}
+
+export function ChargeDueForm({ onDone }: { onDone: Done }) {
+  const [values, setValues] = useState<Values>({ date: today() });
+  return (
+    <Form
+      title="CHARGE WHAT IS DUE (MSI installments and automatic fixed charges)"
+      fields={[{ name: 'date', label: 'Up to', kind: 'date' }]}
+      values={values}
+      onChange={setValues}
+      onDone={onDone}
+      onSubmit={async () => {
+        const result = await api.chargeDue(date(values));
+        const charged = result.charged.filter((c) => c.created);
+        const total = charged.reduce((sum, c) => sum + BigInt(c.amount_atoms), 0n);
+        const waiting = result.waiting.length > 0 ? `; waiting to be paid by hand: ${result.waiting.map((o) => `${o.concept} (${o.due_on})`).join(', ')}` : '';
+        return `Charged ${charged.length} (${formatAtoms(total)}) up to ${result.until}${waiting}`;
       }}
     />
   );

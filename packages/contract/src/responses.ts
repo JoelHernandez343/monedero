@@ -142,6 +142,9 @@ export const chargeDueResult = z.object({
   waiting: z.array(scheduledOccurrence),
 });
 
+export const schedulesSynced = z.object({ generated: z.number().int() });
+export const scheduleCancelled = z.object({ cancelledOccurrences: z.number().int() });
+
 export const scheduleSummary = z.object({
   id,
   schedule_type: z.string(),

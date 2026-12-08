@@ -1,5 +1,6 @@
 import type { PostTransactionInput } from '@monedero/contract';
-import { type Command, dateOption, parse, pick, required, UsageError } from '../cli.ts';
+import type { Occurrence } from '../api.ts';
+import { type Command, dateOption, normalize, parse, pick, required, UsageError } from '../cli.ts';
 import { today } from '../dates.ts';
 import { formatAtoms, parseAmountToAtoms } from '../money.ts';
 import { type Catalog, type Choice, loadCatalog, record } from '../movements.ts';
@@ -64,6 +65,16 @@ export async function runMovement<const O extends Record<string, { type: 'string
   const { request, details } = await build({ values: values as never, catalog, amountAtoms, date });
   const result = await record(request);
   emit({ ...result, type: request.type, date, description: request.description, amountAtoms, details } satisfies MovementReport, output, renderMovement);
+}
+
+/** The open occurrence of a fixed charge, by concept: the one due nearest the date (open is sorted by distance). */
+export function fixedChargeNamed(open: Occurrence[], wanted: string): Occurrence {
+  const match = open.find((o) => normalize(o.concept) === normalize(wanted));
+  if (match) return match;
+  const concepts = [...new Set(open.map((o) => o.concept))];
+  throw new UsageError(concepts.length === 0
+    ? 'No fixed charge is waiting to be paid near that date'
+    : `No fixed charge "${wanted}" waiting near that date. Choose one of: ${concepts.join(', ')}`);
 }
 
 /** A string flag from runMovement's values. */

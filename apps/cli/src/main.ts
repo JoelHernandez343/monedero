@@ -10,7 +10,9 @@ Usage:
   monedero cycles [<card>]         Card cycles: spending, payments, pending
   monedero cycles edit <id>        Correct a cycle's dates
   monedero spending                Spending by category in a month
-  monedero schedules               MSI to pay and active fixed charges
+  monedero schedules               MSI to pay and fixed charges; schedules charge charges what is due
+  monedero msi add                 A purchase on interest-free installments
+  monedero fixed add               A monthly fixed charge
   monedero transactions            Latest transactions
   monedero transaction <action>    Show, reverse, correct, or edit a transaction
   monedero expense add             Record an expense (or a purchase someone owes you)
@@ -43,6 +45,8 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
   envelope: async () => (await import('./commands/envelope.ts')).envelope,
   reimbursement: async () => (await import('./commands/reimbursement.ts')).reimbursement,
   refund: async () => (await import('./commands/refund.ts')).refund,
+  msi: async () => (await import('./commands/msi.ts')).msi,
+  fixed: async () => (await import('./commands/msi.ts')).fixed,
   migrate: async () => (await import('./commands/migrate/index.ts')).migrate,
 };
 

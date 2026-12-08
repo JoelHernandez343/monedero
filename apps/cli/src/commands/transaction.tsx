@@ -1,10 +1,10 @@
 import { api, type TransactionDetail } from '../api.ts';
 import { type Command, dateOption, parse, positiveIntOption, required, UsageError } from '../cli.ts';
 import { formatAtoms } from '../money.ts';
-import { corrected, expenseCategories, loadCatalog } from '../movements.ts';
+import { corrected, expenseCategories, loadCatalog, openFixedCharges } from '../movements.ts';
 import { emit } from '../output.ts';
 import { renderTable } from '../ui/table.tsx';
-import { amountOption, choose } from './movement.ts';
+import { amountOption, choose, fixedChargeNamed } from './movement.ts';
 
 const usage = `Usage:
   monedero transaction show <id> [--json]
@@ -16,10 +16,10 @@ const usage = `Usage:
       Reverses it and records the corrected version. A new amount fits a two-line
       movement; anything richer is reversed and recorded again by hand.
   monedero transaction edit <id> [--description TEXT] [--note TEXT] [--category NAME [--line N]]
-                                 [--cycle YYYY-MM-DD] [--json]
+                                 [--cycle YYYY-MM-DD] [--pays CONCEPT] [--json]
       Changes what only describes it, without a reversal: description, note, the
       category of a line, or the statement a card payment applies to (--cycle:
-      the statement's closing date).`;
+      the statement's closing date), or link it to the fixed charge it paid (--pays).`;
 
 /** A timestamp in the person's time zone: YYYY-MM-DD HH:MM. */
 const localTime = (iso: string) => {
@@ -52,6 +52,7 @@ export const renderTransaction = (t: TransactionDetail) => [
 async function edit(id: string, args: string[], output: { json: boolean }) {
   const { values } = parse(args, {
     description: { type: 'string' }, note: { type: 'string' }, category: { type: 'string' }, line: { type: 'string' }, cycle: { type: 'string' },
+    pays: { type: 'string' },
   }, usage);
   const original = await api.transaction(id);
   const lines = [];
@@ -74,12 +75,16 @@ async function edit(id: string, args: string[], output: { json: boolean }) {
     if (!cycle) throw new UsageError(`${card.stable_name} has no cycle closing on ${closesOn}`);
     lines.push({ lineNo: cardLine.line_no, cardCycleId: cycle.id });
   }
+  const pays = values.pays
+    ? fixedChargeNamed(openFixedCharges(await api.occurrences({ state: 'SCHEDULED' }), original.effective_date, 45), values.pays)
+    : undefined;
   const changes = {
+    ...(pays ? { fulfillsOccurrenceId: pays.id } : {}),
     ...(values.description ? { description: values.description } : {}),
     ...(values.note !== undefined ? { note: values.note || null } : {}),
     lines,
   };
-  if (!changes.description && changes.note === undefined && lines.length === 0) throw new UsageError(`Nothing to change\n\n${usage}`);
+  if (!changes.description && changes.note === undefined && !pays && lines.length === 0) throw new UsageError(`Nothing to change\n\n${usage}`);
   emit(await api.editTransaction(id, changes), output, renderTransaction);
 }
 

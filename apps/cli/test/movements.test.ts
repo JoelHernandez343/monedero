@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import type { CardCycle } from '../src/api.ts';
+import type { CardCycle, Occurrence } from '../src/api.ts';
 import {
-  type Catalog, cardPayment, cards, cashAccounts, corrected, cycleToPay, envelopeMove, envelopes, expense, receivables, refund,
+  type Catalog, cardPayment, cards, cashAccounts, corrected, cycleToPay, envelopeMove, envelopes, expense, fixedCharge, msiPurchase,
+  openFixedCharges, receivables, refund, suggestFixedCharge,
 } from '../src/movements.ts';
 
 const id = (n: number) => `00000000-0000-7000-8000-${String(n).padStart(12, '0')}`;
@@ -117,5 +118,39 @@ describe('corrected', () => {
     const three = detail({ entries: [...detail().entries, { ...detail().entries[0]!, line_no: 3 }] });
     expect(() => corrected(three, { amountAtoms: 5n })).toThrow('has 3 lines');
     expect(() => corrected(detail({ reversal_of_id: id(1) }), { date: '2026-12-01' })).toThrow('reversal');
+  });
+});
+
+describe('fixed charges', () => {
+  const occurrence = (concept: string, due_on: string, expected: string, over: Partial<Occurrence> = {}): Occurrence => ({
+    id: concept, schedule_id: id(800), sequence_no: 1, due_on, expected_atoms: expected, state: 'SCHEDULED', fulfilled_transaction_id: null,
+    schedule_type: 'RECURRING', concept, account: 'Card A', account_id: id(201), direction: 'OUTFLOW', auto_pay: false, installment_count: null, ...over,
+  });
+  const open = [
+    occurrence('Power bill', '2027-03-05', '5000000'),
+    occurrence('Phone plan', '2027-03-08', '3000000'),
+    occurrence('Water', '2027-05-05', '2000000'),
+    occurrence('TV', '2027-03-06', '1000000', { schedule_type: 'INSTALLMENT' }),
+  ];
+
+  test('suggests the charge that shares a word with the description', () => {
+    expect(suggestFixedCharge(open, { date: '2027-03-06', amountAtoms: 4_800_000n, description: 'power march' })?.concept).toBe('Power bill');
+  });
+
+  test('suggests by a close amount when the description says nothing', () => {
+    expect(suggestFixedCharge(open, { date: '2027-03-07', amountAtoms: 3_050_000n })?.concept).toBe('Phone plan');
+  });
+
+  test('suggests nothing far from the due date or for installments', () => {
+    expect(suggestFixedCharge(open, { date: '2027-04-20', amountAtoms: 2_000_000n, description: 'water' })).toBeUndefined();
+    expect(openFixedCharges(open, '2027-03-06').map((o) => o.concept)).toEqual(['Power bill', 'Phone plan']);
+  });
+
+  test('builds MSI and fixed charge requests', () => {
+    expect(msiPurchase({ card, concept: 'Phone', totalAtoms: 10n, installments: 3, date: '2027-03-10' }))
+      .toMatchObject({ type: 'INSTALLMENT', accountId: id(201), startsOn: '2027-03-10', installment: { totalAtoms: '10', installmentCount: 3 } });
+    expect(() => msiPurchase({ card, concept: 'Phone', totalAtoms: 10n, installments: 1, date: '2027-03-10' })).toThrow('at least 2');
+    expect(fixedCharge({ account: card, concept: 'Music', amountAtoms: 200n, day: 15, autoPay: true, sharedWith: { partyId: id(102), numerator: 1, denominator: 2 }, startsOn: '2027-03-01' }).recurring)
+      .toEqual({ direction: 'OUTFLOW', cadence: 'MONTHLY', expectedAtoms: '200', autoPay: true, expectedDay: 15, sharedWithPartyId: id(102), shareNumerator: 1, shareDenominator: 2 });
   });
 });
