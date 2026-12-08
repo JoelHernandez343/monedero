@@ -3,7 +3,8 @@ import { Box, Text, useInput } from 'ink';
 import { api, type Balance, type DebtReportRow, type ScheduleSummary } from '../api.ts';
 import { addMonths, today } from '../dates.ts';
 import { formatAtoms } from '../money.ts';
-import { pageOf, useApi } from './hooks.ts';
+import { CardEditForm, CycleEditForm } from './forms.tsx';
+import { pageOf, useApi, useCapture } from './hooks.ts';
 import { Table } from './table.tsx';
 
 // The read-only views. Keys are the same everywhere: ↑↓ change the page (↓ older,
@@ -22,12 +23,12 @@ const BACK = 'esc back · q quit';
 const pageLabel = (page: number, pages: number) => (pages > 1 ? `page ${page + 1}/${pages}` : '');
 
 /** ↑↓ paging for a view, with the page kept in range by pageOf. */
-function usePaging() {
+function usePaging(isActive = true) {
   const [page, setPage] = useState(0);
   useInput((_input, key) => {
     if (key.downArrow) setPage((p) => p + 1);
     if (key.upArrow) setPage((p) => Math.max(0, p - 1));
-  });
+  }, { isActive });
   return [page, setPage] as const;
 }
 
@@ -103,20 +104,35 @@ const pendingColor = (row: DebtReportRow) => {
 };
 
 export function CardsView() {
-  const accounts = useApi(() => api.accounts(), []);
-  const debt = useApi(() => api.debtReport(), []);
+  // Reloads after an edit.
+  const [version, setVersion] = useState(0);
+  const accounts = useApi(() => api.accounts(), [version]);
+  const debt = useApi(() => api.debtReport(), [version]);
   const [cardIndex, setCardIndex] = useState(0);
-  const [page, setPage] = usePaging();
+  const [editing, setEditing] = useState<'card' | 'cycle'>();
+  const [notice, setNotice] = useState<string>();
+  const [page, setPage] = usePaging(!editing);
+  useCapture(editing ? () => setEditing(undefined) : undefined);
   const cards = (accounts.data ?? []).filter((a) => a.account_type === 'CREDIT_CARD');
-  // ←→ wrap around the cards, and each card starts on its newest cycles.
-  useInput((_input, key) => {
+  // ←→ wrap around the cards, and each card starts on its newest cycles; e and c edit.
+  useInput((input, key) => {
     const step = key.leftArrow ? -1 : key.rightArrow ? 1 : 0;
     if (step !== 0 && cards.length > 0) {
       setCardIndex((i) => (i + step + cards.length) % cards.length);
       setPage(0);
     }
-  });
+    if ((input === 'e' || input === 'c') && cards.length > 0) {
+      setNotice(undefined);
+      setEditing(input === 'e' ? 'card' : 'cycle');
+    }
+  }, { isActive: !editing });
   const card = cards[cardIndex % Math.max(cards.length, 1)];
+  const done = (message: string) => { setEditing(undefined); setNotice(message); setVersion((v) => v + 1); };
+  if (editing && card) {
+    return editing === 'card'
+      ? <CardEditForm cardId={card.id} onDone={done} />
+      : <CycleEditForm financialAccountId={card.id} onDone={done} />;
+  }
   const cycles = (debt.data ?? []).filter((row) => row.account === card?.stable_name).toReversed();
   const shown = pageOf(cycles, page, CYCLES_PER_PAGE);
 
@@ -129,7 +145,8 @@ export function CardsView() {
               <Text key={c.id} {...(c.id === card?.id ? { color: 'cyan', bold: true } : { dimColor: true })}>{` ${c.stable_name} `}</Text>
             ))}
           </Text>
-          {card && <Text dimColor>{`Limit ${card.credit_limit_atoms ? formatAtoms(card.credit_limit_atoms) : '—'} · closes on day ${card.closing_day ?? '—'} · ${cycles.length} cycles`}</Text>}
+          {card && <Text dimColor>{`Limit ${card.credit_limit_atoms ? formatAtoms(card.credit_limit_atoms) : '—'} · closes on day ${card.closing_day ?? '—'} · ${cycles.length} cycles${card.status === 'CLOSED' ? ' · closed' : ''}`}</Text>}
+          {notice && <Text color="green">{`✓ ${notice}`}</Text>}
           <Table title={`CYCLES, NEWEST FIRST  ${pageLabel(shown.page, shown.pages)}`} rows={shown.rows} columns={[
             { header: 'Closes', width: 10, value: (r) => r.closes_on },
             { header: 'Due', width: 10, value: (r) => r.due_on },
@@ -143,7 +160,7 @@ export function CardsView() {
           ]} />
         </Box>
       )}
-      <Footer keys={`←→ card · ↓↑ older/newer cycles · ${BACK}`} />
+      <Footer keys={`←→ card · ↓↑ older/newer cycles · e edit card · c edit a cycle · ${BACK}`} />
     </Loading>
   );
 }

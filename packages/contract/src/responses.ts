@@ -38,6 +38,16 @@ export const account = z.object({
   role: nullable(z.string()),
 });
 
+export const card = z.object({
+  id,
+  stable_name: z.string(),
+  status: z.string(),
+  credit_limit_atoms: nullable(atomsText),
+  closing_day: nullable(z.number().int()),
+  payment_window_days: nullable(z.number().int()),
+  closed_on: nullable(isoDate),
+  aliases: z.array(z.object({ alias: z.string(), source_system: z.string() })),
+});
 export const cardCreated = z.object({ financialAccountId: id, ledgerAccountId: id, created: z.boolean() });
 export const cycleCreated = z.object({ cycleId: id, created: z.boolean() });
 export const cycleUpdated = z.object({
@@ -169,6 +179,7 @@ export type Party = z.infer<typeof party>;
 export type Category = z.infer<typeof category>;
 export type Account = z.infer<typeof account>;
 export type CardCycle = z.infer<typeof cardCycle>;
+export type Card = z.infer<typeof card>;
 export type TransactionSummary = z.infer<typeof transactionSummary>;
 export type TransactionDetail = z.infer<typeof transactionDetail>;
 export type ScheduleSummary = z.infer<typeof scheduleSummary>;

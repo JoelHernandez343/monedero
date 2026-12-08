@@ -38,8 +38,11 @@ export function cashAccounts(catalog: Catalog): (Choice & { financialAccountId: 
     .map((a) => ({ ...choice(a.stable_name, { id: a.ledger_account_id!, code: a.ledger_account_code! }), financialAccountId: a.id }));
 }
 
-/** Where an expense or a refund can go: a card or a cash account. */
-export const paymentSources = (catalog: Catalog): Choice[] => [...cards(catalog), ...cashAccounts(catalog)];
+/** Where an expense or a refund can go: an active card or a cash account (a closed card can still be paid). */
+export const paymentSources = (catalog: Catalog): Choice[] => {
+  const active = new Set(catalog.accounts.filter((a) => a.status === 'ACTIVE').map((a) => a.id));
+  return [...cards(catalog).filter((c) => active.has(c.financialAccountId)), ...cashAccounts(catalog)];
+};
 
 /** Envelopes of a cash account: what can be spent first, then the reserved ones. */
 export function envelopes(catalog: Catalog, financialAccountId?: string): Choice[] {

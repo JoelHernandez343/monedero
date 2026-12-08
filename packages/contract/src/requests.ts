@@ -4,14 +4,31 @@ import { atoms, id, isoDate, month, positiveAtoms, transactionType } from './pri
 // Request bodies and query strings. The API validates with them (z.output, with
 // bigint amounts); clients build them as z.input, with amounts as strings.
 
+/** Another name of an account in another system, e.g. the card's name in the workbook. */
+const alias = z.object({ alias: z.string().min(1), sourceSystem: z.string().min(1) });
+
 export const createCard = z.object({
   name: z.string().min(1),
   type: z.literal('CREDIT_CARD'),
   creditLimitAtoms: positiveAtoms.optional(),
   closingDay: z.number().int().min(1).max(31).optional(),
   paymentWindowDays: z.number().int().min(0).optional(),
-  aliases: z.array(z.object({ alias: z.string().min(1), sourceSystem: z.string().min(1) })).default([]),
+  /** Other names of the card, e.g. in the workbook; an existing card is found by them first. */
+  aliases: z.array(alias).default([]),
 });
+
+/** Card fields that can change; day and window only shape cycles created afterwards. */
+export const updateCard = z
+  .object({
+    name: z.string().min(1).optional(),
+    creditLimitAtoms: positiveAtoms.optional(),
+    closingDay: z.number().int().min(1).max(31).optional(),
+    paymentWindowDays: z.number().int().min(0).optional(),
+    status: z.enum(['ACTIVE', 'CLOSED']).optional(),
+    addAliases: z.array(alias).default([]),
+    removeAliases: z.array(alias).default([]),
+  })
+  .refine((c) => Object.values(c).some((value) => (Array.isArray(value) ? value.length > 0 : value !== undefined)), 'Send at least one change');
 
 export const createCycle = z.object({
   accountId: id,
@@ -98,6 +115,7 @@ export const debtReportQuery = z.object({ from: isoDate.optional(), to: isoDate.
 
 export type CreateCardInput = z.input<typeof createCard>;
 export type CreateCycleInput = z.input<typeof createCycle>;
+export type UpdateCardInput = z.input<typeof updateCard>;
 export type UpdateCycleInput = z.input<typeof updateCycle>;
 export type PostTransactionInput = z.input<typeof postTransaction>;
 export type CreateScheduleInput = z.input<typeof createSchedule>;

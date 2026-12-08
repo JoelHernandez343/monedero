@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Box, Text, render, useApp, useInput } from 'ink';
 import { apiUrl } from '../api.ts';
+import { CaptureContext } from './hooks.ts';
 import { EnvelopeForm, ExpenseForm, IncomeForm, PaymentForm, RefundForm, ReimbursementForm } from './forms.tsx';
 import { BalancesView, CardsView, SchedulesView, SpendingView, TransactionsView } from './views.tsx';
 
@@ -42,9 +43,15 @@ export function App() {
   const [menuIndex, setMenuIndex] = useState(0);
   const [open, setOpen] = useState<Entry>();
   const [notice, setNotice] = useState<string>();
+  // A form opened inside a view: it gets every key, and esc closes it.
+  const [captured, setCaptured] = useState<{ close: () => void }>();
 
   // Views and forms read their own keys; this handles going back and quitting.
   useInput((input, key) => {
+    if (captured) {
+      if (key.escape) captured.close();
+      return;
+    }
     if (open?.form) {
       if (key.escape) setOpen(undefined);
       return; // a form takes every other key, so typing "q" does not quit
@@ -70,7 +77,9 @@ export function App() {
         <Text dimColor>{`  ${apiUrl()}`}</Text>
       </Box>
       {notice && !open && <Box marginBottom={1}><Text color="green">{`✓ ${notice}`}</Text></Box>}
-      {open ? open.render((message) => { setNotice(message); setOpen(undefined); }) : <Menu index={menuIndex} />}
+      <CaptureContext.Provider value={(close) => setCaptured(close ? { close } : undefined)}>
+        {open ? open.render((message) => { setNotice(message); setOpen(undefined); }) : <Menu index={menuIndex} />}
+      </CaptureContext.Provider>
     </Box>
   );
 }

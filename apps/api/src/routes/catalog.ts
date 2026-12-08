@@ -60,7 +60,7 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
   // Creates a credit card and its liability ledger account. Idempotent by name.
   app.post('/accounts', zValidator('json', requests.createCard), async (c) => {
     const input = c.req.valid('json');
-    const existing = await findCard(db, workspaceId, input.name);
+    const existing = await findCard(db, workspaceId, input.name, input.aliases);
     if (existing) return c.json({ ...existing, created: false } satisfies Body<typeof responses.cardCreated>, 200);
 
     const owner = await db
@@ -134,6 +134,45 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
     return c.json({ cycleId: existing.id, created: false } satisfies Body<typeof responses.cycleCreated>, 200);
   });
 
+  app.get('/accounts/:id', async (c) => {
+    const card = await cardDetail(db, workspaceId, c.req.param('id'));
+    return card ? c.json(card satisfies Body<typeof responses.card>) : c.json({ error: 'NOT_FOUND', message: 'Unknown card' }, 404);
+  });
+
+  // Changes a card's terms, name, status, or aliases. Closing day and payment
+  // window only shape the cycles created from now on; existing cycles keep theirs.
+  app.patch('/accounts/:id', zValidator('json', requests.updateCard), async (c) => {
+    const id = c.req.param('id');
+    const input = c.req.valid('json');
+    const current = await cardDetail(db, workspaceId, id);
+    if (!current) return c.json({ error: 'NOT_FOUND', message: 'Unknown card' }, 404);
+    await db.transaction().execute(async (trx) => {
+      const changes = {
+        ...(input.name !== undefined ? { stable_name: input.name } : {}),
+        ...(input.creditLimitAtoms !== undefined ? { credit_limit_atoms: input.creditLimitAtoms } : {}),
+        ...(input.closingDay !== undefined ? { closing_day: input.closingDay } : {}),
+        ...(input.paymentWindowDays !== undefined ? { payment_window_days: input.paymentWindowDays } : {}),
+        ...(input.status !== undefined && input.status !== current.status
+          ? { status: input.status, closed_on: input.status === 'CLOSED' ? new Date().toISOString().slice(0, 10) : null }
+          : {}),
+      };
+      if (Object.keys(changes).length > 0) {
+        await trx.updateTable('financial_account').set(changes).where('workspace_id', '=', workspaceId).where('id', '=', id).execute();
+      }
+      for (const a of input.removeAliases) {
+        await trx.deleteFrom('account_alias')
+          .where('account_id', '=', id).where('alias', '=', a.alias).where('source_system', '=', a.sourceSystem).execute();
+      }
+      if (input.addAliases.length > 0) {
+        await trx.insertInto('account_alias')
+          .values(input.addAliases.map((a) => ({ workspace_id: workspaceId, account_id: id, alias: a.alias, source_system: a.sourceSystem })))
+          .onConflict((oc) => oc.doNothing())
+          .execute();
+      }
+    });
+    return c.json((await cardDetail(db, workspaceId, id))! satisfies Body<typeof responses.card>);
+  });
+
   // New dates for a cycle, e.g. once the statement shows the real closing date.
   app.patch('/card-cycles/:id', zValidator('json', requests.updateCycle), async (c) => {
     const updated = await updateCycle(db, workspaceId, c.req.param('id'), c.req.valid('json'));
@@ -166,8 +205,18 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
   return app;
 }
 
-async function findCard(db: Database, workspaceId: string, name: string) {
-  const row = await db
+/** An existing card: by one of its aliases first (so a renamed card is still found), then by name. */
+async function findCard(db: Database, workspaceId: string, name: string, aliases: { alias: string; sourceSystem: string }[] = []) {
+  const byAlias = aliases.length === 0 ? undefined : await db
+    .selectFrom('account_alias as x')
+    .innerJoin('ledger_account as l', 'l.financial_account_id', 'x.account_id')
+    .select(['x.account_id as financialAccountId', 'l.id as ledgerAccountId'])
+    .where('x.workspace_id', '=', workspaceId)
+    .where('l.role', '=', 'CARD_LIABILITY')
+    .where((eb) => eb.or(aliases.map((a) => eb.and([eb('x.alias', '=', a.alias), eb('x.source_system', '=', a.sourceSystem)]))))
+    .executeTakeFirst();
+  if (byAlias) return byAlias;
+  return db
     .selectFrom('financial_account as f')
     .innerJoin('ledger_account as l', 'l.financial_account_id', 'f.id')
     .select(['f.id as financialAccountId', 'l.id as ledgerAccountId'])
@@ -175,5 +224,22 @@ async function findCard(db: Database, workspaceId: string, name: string) {
     .where('f.stable_name', '=', name)
     .where('l.role', '=', 'CARD_LIABILITY')
     .executeTakeFirst();
-  return row;
+}
+
+async function cardDetail(db: Database, workspaceId: string, id: string) {
+  const card = await db
+    .selectFrom('financial_account')
+    .select(['id', 'stable_name', 'status', 'credit_limit_atoms', 'closing_day', 'payment_window_days', 'closed_on'])
+    .where('workspace_id', '=', workspaceId)
+    .where('id', '=', id)
+    .where('account_type', '=', 'CREDIT_CARD')
+    .executeTakeFirst();
+  if (!card) return undefined;
+  const aliases = await db
+    .selectFrom('account_alias')
+    .select(['alias', 'source_system'])
+    .where('account_id', '=', id)
+    .orderBy('alias')
+    .execute();
+  return { ...card, credit_limit_atoms: card.credit_limit_atoms?.toString() ?? null, aliases };
 }

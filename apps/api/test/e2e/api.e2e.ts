@@ -149,6 +149,33 @@ describe('accounts, cycles, and schedules', () => {
     assert.equal(again.body.ledgerAccountId, first.body.ledgerAccountId);
   });
 
+  test('edits a card and still finds it by its workbook alias after a rename', async () => {
+    const created = await request('POST', '/accounts', {
+      name: 'Workbook card', type: 'CREDIT_CARD', closingDay: 10, paymentWindowDays: 20,
+      aliases: [{ alias: 'WB', sourceSystem: 'WORKBOOK' }],
+    });
+    const id = created.body.financialAccountId;
+    const edited = await request('PATCH', `/accounts/${id}`, {
+      name: 'Renamed card', creditLimitAtoms: mxn(40_000), closingDay: 12, status: 'CLOSED',
+      addAliases: [{ alias: 'WB 2', sourceSystem: 'WORKBOOK' }],
+    });
+    assert.equal(edited.status, 200);
+    assert.deepEqual(
+      [edited.body.stable_name, edited.body.credit_limit_atoms, edited.body.closing_day, edited.body.status, edited.body.aliases.length],
+      ['Renamed card', mxn(40_000), 12, 'CLOSED', 2],
+    );
+    assert.ok(edited.body.closed_on);
+
+    // The importer still sends the old name with its aliases: same card, no duplicate.
+    const again = await request('POST', '/accounts', {
+      name: 'Workbook card', type: 'CREDIT_CARD', aliases: [{ alias: 'WB', sourceSystem: 'WORKBOOK' }],
+    });
+    assert.equal(again.status, 200);
+    assert.equal(again.body.financialAccountId, id);
+
+    assert.equal((await request('PATCH', `/accounts/${id}`, {})).status, 400);
+  });
+
   test('creates a card cycle once per closing date', async () => {
     const cycle = { accountId: CARD_ACCOUNT, startsOn: '2026-12-06', closesOn: '2027-01-05', dueOn: '2027-01-25' };
     const first = await request('POST', '/card-cycles', cycle);

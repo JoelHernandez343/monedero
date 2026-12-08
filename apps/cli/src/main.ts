@@ -6,6 +6,7 @@ const HELP = `Monedero CLI
 Usage:
   monedero                         Interactive mode
   monedero balances                Balance of every account
+  monedero cards                   Cards with their terms; cards edit <card> changes them
   monedero cycles [<card>]         Card cycles: spending, payments, pending
   monedero cycles edit <id>        Correct a cycle's dates
   monedero spending                Spending by category in a month
@@ -29,6 +30,7 @@ Inputs (workbook.json): MONEDERO_DATA_DIR, default data/. Outputs (exports/): MO
 // Each command loads only when used, so the CLI starts fast.
 const COMMANDS: Record<string, () => Promise<Command>> = {
   balances: async () => (await import('./commands/balances.tsx')).balances,
+  cards: async () => (await import('./commands/cards.tsx')).cards,
   cycles: async () => (await import('./commands/cycles.tsx')).cycles,
   spending: async () => (await import('./commands/spending.tsx')).spending,
   schedules: async () => (await import('./commands/schedules.tsx')).schedules,

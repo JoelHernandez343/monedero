@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 
 /** Loads data for a view, again whenever `deps` change; stale answers are dropped. */
 export function useApi<T>(load: () => Promise<T>, deps: unknown[]): { data?: T; error?: string } {
@@ -13,6 +13,20 @@ export function useApi<T>(load: () => Promise<T>, deps: unknown[]): { data?: T; 
     return () => { request.active = false; };
   }, deps);
   return state;
+}
+
+/**
+ * A view that opens a form inside itself captures the keyboard: the app then
+ * leaves every key to the form, and esc calls the given close instead of going back.
+ */
+export const CaptureContext = createContext<(close: (() => void) | undefined) => void>(() => {});
+
+export function useCapture(close: (() => void) | undefined) {
+  const capture = useContext(CaptureContext);
+  useEffect(() => {
+    capture(close);
+    return () => capture(undefined);
+  }, [close !== undefined]);
 }
 
 /** Pages of `size` rows; page 0 is the first rows (the newest, in newest-first lists). */

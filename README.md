@@ -44,7 +44,7 @@ The commands come in three groups:
 | Group | Commands | For |
 | --- | --- | --- |
 | Interactive | `monedero` | Browsing balances (on any past date), card cycles, spending, MSI and fixed charges, and transactions, page by page; and a form for every movement |
-| Everyday | `balances [--as-of]`, `cycles [<card>]`, `cycles edit <id>`, `spending [--month]`, `schedules`, `transactions`, and the movements: `expense add`, `income add`, `payment add`, `envelope move`, `reimbursement add`, `refund add` | People in a terminal, scripts, and agents |
+| Everyday | `balances [--as-of]`, `cards`, `cards edit <card>`, `cycles [<card>]`, `cycles edit <id>`, `spending [--month]`, `schedules`, `transactions`, and the movements: `expense add`, `income add`, `payment add`, `envelope move`, `reimbursement add`, `refund add` | People in a terminal, scripts, and agents |
 | Migration | `migrate import <folder>`, `migrate compare <folder>`, `migrate export [file]` | Moving the spreadsheets into the API; removed once they retire |
 
 `monedero <command> --help` lists a command's options. Every command accepts `--json`: the result goes to stdout as JSON (amounts as strings of atoms), and progress and errors go to stderr. Unknown flags and malformed dates are rejected; usage mistakes exit with code 2, other failures with 1.

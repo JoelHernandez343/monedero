@@ -242,3 +242,96 @@ export function RefundForm({ onDone }: { onDone: Done }) {
     />
   );
 }
+
+// --- Editing a card and its cycles -------------------------------------------------------
+
+const pesos = (atoms: string | null) => (atoms === null ? '' : String(Number(BigInt(atoms)) / 10_000));
+
+/** The card's terms, prefilled; only what changed is sent. */
+export function CardEditForm({ cardId, onDone }: { cardId: string; onDone: Done }) {
+  const card = useApi(() => api.card(cardId), [cardId]);
+  const [values, setValues] = useState<Values>();
+  if (card.error) return <Text color="red">{`Error: ${card.error}`}</Text>;
+  if (!card.data) return <Text dimColor>Loading…</Text>;
+  const current = card.data;
+  const shown = values ?? {
+    name: current.stable_name, limit: pesos(current.credit_limit_atoms), closingDay: String(current.closing_day ?? ''),
+    window: String(current.payment_window_days ?? ''), status: current.status,
+  };
+  const number = (text: string | undefined, what: string, max = Infinity) => {
+    if (!text || !/^\d+$/.test(text) || Number(text) > max) throw new Error(`${what} must be a whole number${max < Infinity ? ` up to ${max}` : ''}`);
+    return Number(text);
+  };
+  return (
+    <Form
+      title={`EDIT ${current.stable_name.toUpperCase()}`}
+      fields={[
+        { name: 'name', label: 'Name', kind: 'text' },
+        { name: 'limit', label: 'Limit', kind: 'amount' },
+        { name: 'closingDay', label: 'Closing day', kind: 'text', placeholder: '1-31, for new cycles' },
+        { name: 'window', label: 'Days to pay', kind: 'text' },
+        { name: 'status', label: 'Status', kind: 'select', options: [{ id: 'ACTIVE', label: 'active' }, { id: 'CLOSED', label: 'closed' }] },
+      ]}
+      values={shown}
+      onChange={setValues}
+      onDone={onDone}
+      onSubmit={async () => {
+        const limit = parseAmountToAtoms(shown.limit ?? '');
+        if (limit === undefined || limit <= 0n) throw new Error('Give a positive limit');
+        const closingDay = number(shown.closingDay, 'Closing day', 31);
+        const window = number(shown.window, 'Days to pay');
+        const changes = {
+          ...(shown.name?.trim() && shown.name.trim() !== current.stable_name ? { name: shown.name.trim() } : {}),
+          ...(String(limit) !== current.credit_limit_atoms ? { creditLimitAtoms: String(limit) } : {}),
+          ...(closingDay !== current.closing_day ? { closingDay } : {}),
+          ...(window !== current.payment_window_days ? { paymentWindowDays: window } : {}),
+          ...(shown.status !== current.status ? { status: shown.status as 'ACTIVE' | 'CLOSED' } : {}),
+        };
+        if (Object.keys(changes).length === 0) return 'Nothing changed';
+        const updated = await api.updateCard(cardId, changes);
+        return `Updated ${updated.stable_name}`;
+      }}
+    />
+  );
+}
+
+/** A cycle's dates, e.g. from the statement; choosing another cycle loads its dates. */
+export function CycleEditForm({ financialAccountId, onDone }: { financialAccountId: string; onDone: Done }) {
+  const cycles = useApi(() => api.cardCycles(financialAccountId), [financialAccountId]);
+  const [values, setValues] = useState<Values>();
+  if (cycles.error) return <Text color="red">{`Error: ${cycles.error}`}</Text>;
+  if (!cycles.data) return <Text dimColor>Loading…</Text>;
+  const newest = cycles.data.toReversed();
+  if (newest.length === 0) return <Text dimColor>This card has no cycles yet</Text>;
+  const datesOf = (id: string) => {
+    const c = newest.find((cycle) => cycle.id === id) ?? newest[0]!;
+    return { cycle: c.id, startsOn: c.starts_on, closesOn: c.closes_on, dueOn: c.due_on };
+  };
+  const shown = values ?? datesOf(newest[0]!.id);
+  const realDate = (text: string | undefined, what: string) => {
+    if (!text || !/^\d{4}-\d{2}-\d{2}$/.test(text) || !new Date(`${text}T00:00:00Z`).toISOString().startsWith(text)) throw new Error(`${what} must be a real YYYY-MM-DD date`);
+    return text;
+  };
+  return (
+    <Form
+      title="EDIT A CYCLE"
+      fields={[
+        { name: 'cycle', label: 'Cycle', kind: 'select', options: newest.map((c) => ({ id: c.id, label: `closes ${c.closes_on}` })) },
+        { name: 'startsOn', label: 'Starts', kind: 'date' },
+        { name: 'closesOn', label: 'Closes', kind: 'date' },
+        { name: 'dueOn', label: 'Due', kind: 'date' },
+      ]}
+      values={shown}
+      // Choosing another cycle replaces the dates with its own.
+      onChange={(next) => setValues(next.cycle !== shown.cycle ? datesOf(next.cycle!) : next)}
+      onDone={onDone}
+      onSubmit={async () => {
+        const updated = await api.updateCycle(shown.cycle!, {
+          startsOn: realDate(shown.startsOn, 'Starts'), closesOn: realDate(shown.closesOn, 'Closes'), dueOn: realDate(shown.dueOn, 'Due'),
+        });
+        const outside = updated.entries_outside > 0 ? ` (${updated.entries_outside} lines now fall outside it)` : '';
+        return `Cycle now ${updated.starts_on} to ${updated.closes_on}, due ${updated.due_on}${outside}`;
+      }}
+    />
+  );
+}

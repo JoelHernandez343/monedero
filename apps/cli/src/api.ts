@@ -5,11 +5,11 @@
 // The CLI never touches the database.
 import {
   type CreateCardInput, type CreateCycleInput, type CreateScheduleInput, type PostTransactionInput, responses,
-  type UpdateCycleInput,
+  type UpdateCardInput, type UpdateCycleInput,
 } from '@monedero/contract';
 
 export type {
-  Account, Balance, CardCycle, CashReportRow, Category, DebtReportRow, Envelope, LedgerAccount, Party, ScheduleSummary,
+  Account, Balance, Card, CardCycle, CashReportRow, Category, DebtReportRow, Envelope, LedgerAccount, Party, ScheduleSummary,
   Spending, TransactionSummary,
 } from '@monedero/contract';
 
@@ -59,6 +59,7 @@ export const api = {
   parties: () => call('GET', '/parties', responses.party.array()),
   categories: () => call('GET', '/categories', responses.category.array()),
   accounts: () => call('GET', '/accounts', responses.account.array()),
+  card: (id: string) => call('GET', `/accounts/${id}`, responses.card),
   cardCycles: (accountId: string) => call('GET', `/cards/${accountId}/cycles`, responses.cardCycle.array()),
   transactions: (params: { limit?: number; offset?: number; from?: string; to?: string } = {}) =>
     call('GET', `/transactions${query(params)}`, responses.transactionSummary.array()),
@@ -72,5 +73,6 @@ export const api = {
   createCycle: (body: CreateCycleInput) => call('POST', '/card-cycles', responses.cycleCreated, body),
   createSchedule: (body: CreateScheduleInput) => call('POST', '/schedules', responses.scheduleCreated, body),
   postTransaction: (body: PostTransactionInput) => call('POST', '/transactions', responses.transactionPosted, body),
+  updateCard: (id: string, body: UpdateCardInput) => call('PATCH', `/accounts/${id}`, responses.card, body),
   updateCycle: (id: string, body: UpdateCycleInput) => call('PATCH', `/card-cycles/${id}`, responses.cycleUpdated, body),
 };
