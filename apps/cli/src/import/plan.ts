@@ -287,7 +287,9 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
     });
   }
 
-  const firstPeriod = debtRows.map((row) => row.period).sort()[0] ?? until;
+  // Fixed charges up to the cutoff are in the workbook already (debt column G):
+  // their schedules start the day after, so charging what is due never repeats them.
+  const afterCutoff = addDays(until, 1);
   for (const charge of workbook.fixed) {
     const card = cardForWorkbookName(charge.card);
     if (!card || !plannedCards.has(card.name)) { skipped.otherPeoplesFixedCharges++; continue; }
@@ -298,7 +300,7 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
       card: card.name,
       concept: charge.concept,
       status: PLAN_STATUS[charge.status.toLowerCase()] ?? 'ACTIVE',
-      startsOn: firstPeriod,
+      startsOn: afterCutoff,
       recurring: {
         expectedAtoms: numberToAtoms(charge.amount),
         ...(charge.day ? { expectedDay: charge.day } : {}),

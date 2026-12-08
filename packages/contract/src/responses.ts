@@ -116,6 +116,32 @@ export const scheduleCreated = z.object({
   occurrences: z.array(z.object({ id, sequenceNo: z.number().int(), state: z.string() })),
 });
 
+/** A scheduled installment, fixed charge, or expected income, with its plan. */
+export const scheduledOccurrence = z.object({
+  id,
+  schedule_id: id,
+  sequence_no: z.number().int(),
+  due_on: isoDate,
+  expected_atoms: atomsText,
+  state: z.string(),
+  fulfilled_transaction_id: nullable(id),
+  schedule_type: z.string(),
+  concept: z.string(),
+  account: z.string(),
+  account_id: id,
+  direction: nullable(z.string()),
+  auto_pay: nullable(z.boolean()),
+  installment_count: nullable(z.number().int()),
+});
+
+/** What charge-due did: occurrences created, charged now, and those waiting to be paid by hand. */
+export const chargeDueResult = z.object({
+  until: isoDate,
+  generated: z.number().int(),
+  charged: z.array(z.object({ occurrence_id: id, concept: z.string(), due_on: isoDate, amount_atoms: atomsText, transaction_id: id, created: z.boolean() })),
+  waiting: z.array(scheduledOccurrence),
+});
+
 export const scheduleSummary = z.object({
   id,
   schedule_type: z.string(),
@@ -190,6 +216,8 @@ export type Category = z.infer<typeof category>;
 export type Account = z.infer<typeof account>;
 export type CardCycle = z.infer<typeof cardCycle>;
 export type Card = z.infer<typeof card>;
+export type Occurrence = z.infer<typeof scheduledOccurrence>;
+export type ChargeDueResult = z.infer<typeof chargeDueResult>;
 export type TransactionSummary = z.infer<typeof transactionSummary>;
 export type TransactionDetail = z.infer<typeof transactionDetail>;
 export type ScheduleSummary = z.infer<typeof scheduleSummary>;

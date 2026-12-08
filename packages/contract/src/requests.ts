@@ -84,6 +84,8 @@ export const editTransaction = z
     description: z.string().min(1).optional(),
     note: z.string().nullable().optional(),
     merchantPartyId: id.nullable().optional(),
+    /** Links the transaction to the scheduled occurrence it paid, e.g. a fixed charge paid by hand. */
+    fulfillsOccurrenceId: id.optional(),
     lines: z.array(z.object({
       lineNo: z.number().int().positive(),
       categoryId: id.optional(),
@@ -91,7 +93,8 @@ export const editTransaction = z
       cardCycleId: id.optional(),
     })).default([]),
   })
-  .refine((e) => e.description !== undefined || e.note !== undefined || e.merchantPartyId !== undefined || e.lines.length > 0, 'Send at least one change');
+  .refine((e) => e.description !== undefined || e.note !== undefined || e.merchantPartyId !== undefined || e.fulfillsOccurrenceId !== undefined
+    || e.lines.length > 0, 'Send at least one change');
 
 export const reverseTransaction = z.object({ description: z.string().min(1).optional() });
 
@@ -128,7 +131,21 @@ export const createSchedule = z.object({
     shareNumerator: z.number().int().positive().optional(),
     shareDenominator: z.number().int().positive().optional(),
   }).optional(),
+  /**
+   * Leave empty to let the API schedule them: an installment plan's first
+   * installment on its start date and the rest on the first day of each following
+   * card cycle; a recurring rule's occurrences as time passes (see /schedules/sync).
+   */
   occurrences: z.array(occurrence).default([]),
+});
+
+/** Up to which date to create the occurrences of recurring rules (and, for charge-due, charge them). */
+export const scheduleHorizon = z.object({ until: isoDate });
+
+export const occurrencesQuery = z.object({
+  state: z.enum(['SCHEDULED', 'FULFILLED', 'SKIPPED', 'CANCELLED']).optional(),
+  from: isoDate.optional(),
+  to: isoDate.optional(),
 });
 
 export const balancesQuery = z.object({ asOf: isoDate.optional() });

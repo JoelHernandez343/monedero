@@ -20,6 +20,7 @@ const ERROR_STATUS: Record<LedgerErrorCode, 404 | 409 | 422> = {
   UNKNOWN_TRANSACTION: 404,
   CANNOT_REVERSE: 409,
   INVALID_EDIT: 422,
+  UNKNOWN_SCHEDULE: 404,
 };
 
 export function createApp(db: Database, workspaceId: string): Hono {

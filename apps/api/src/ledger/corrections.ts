@@ -2,6 +2,7 @@ import type { EditTransactionInput } from '@monedero/contract';
 import type { Database } from '../db/client.ts';
 import { uuidv7 } from '../ids.ts';
 import { LedgerError } from './errors.ts';
+import { completeFinishedPlans } from './schedules.ts';
 
 // Correcting what was recorded. Money is never edited: a reversal mirrors the
 // original on its own date, and the right version is recorded again. What only
@@ -155,6 +156,11 @@ export async function editTransaction(db: Database, workspaceId: string, id: str
     return { entryId: entry.id, line };
   }));
 
+  if (input.fulfillsOccurrenceId) {
+    const paysSomething = await db.selectFrom('schedule_occurrence').select('id').where('fulfilled_transaction_id', '=', id).executeTakeFirst();
+    if (paysSomething) throw new LedgerError('INVALID_EDIT', 'This transaction already pays a scheduled occurrence');
+    if (header.reversal_of_id) throw new LedgerError('INVALID_EDIT', 'A reversal pays nothing');
+  }
   await db.transaction().execute(async (trx) => {
     await trx.updateTable('financial_transaction')
       .set({
@@ -166,6 +172,16 @@ export async function editTransaction(db: Database, workspaceId: string, id: str
       .where('workspace_id', '=', workspaceId)
       .where('id', '=', id)
       .execute();
+    if (input.fulfillsOccurrenceId) {
+      // Linking a payment made by hand to what it paid; it moves no money.
+      const linked = await trx.updateTable('schedule_occurrence')
+        .set({ state: 'FULFILLED', fulfilled_transaction_id: id, fulfilled_at: new Date() })
+        .where('workspace_id', '=', workspaceId)
+        .where('id', '=', input.fulfillsOccurrenceId)
+        .where('state', '=', 'SCHEDULED')
+        .executeTakeFirst();
+      if (linked.numUpdatedRows !== 1n) throw new LedgerError('OCCURRENCE_NOT_SCHEDULED', 'That occurrence is not pending');
+    }
     for (const { entryId, line } of changes.filter(({ line }) => line.categoryId !== undefined || line.cardCycleId !== undefined)) {
       await trx.updateTable('ledger_entry')
         .set({
@@ -176,4 +192,5 @@ export async function editTransaction(db: Database, workspaceId: string, id: str
         .execute();
     }
   });
+  if (input.fulfillsOccurrenceId) await completeFinishedPlans(db, workspaceId);
 }

@@ -5,6 +5,7 @@ import type { Database } from '../db/client.ts';
 import { type Body, money } from '../http.ts';
 import { uuidv7 } from '../ids.ts';
 import { LedgerError } from '../ledger/post-transaction.ts';
+import { cancelSchedule, chargeDue, installmentOccurrences, occurrenceQuery, syncRecurring } from '../ledger/schedules.ts';
 
 function validate(input: CreateSchedule): void {
   if (input.type === 'INSTALLMENT') {
@@ -27,7 +28,11 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
   const app = new Hono();
 
   app.post('/schedules', zValidator('json', requests.createSchedule), async (c) => {
-    const input = c.req.valid('json');
+    const sent = c.req.valid('json');
+    // An installment plan sent without occurrences gets them from the card's cycles.
+    const input = sent.type === 'INSTALLMENT' && sent.installment && sent.occurrences.length === 0
+      ? { ...sent, occurrences: installmentOccurrences(sent.startsOn, sent.installment.totalAtoms, sent.installment.installmentCount, await closingDayOf(db, workspaceId, sent.accountId)) }
+      : sent;
     validate(input);
 
     const existing = await db
@@ -131,7 +136,55 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
     }) satisfies Body<typeof responses.scheduleSummary>[]);
   });
 
+  // Creates the occurrences of recurring rules up to a date (nothing is charged).
+  app.post('/schedules/sync', zValidator('json', requests.scheduleHorizon), async (c) => {
+    return c.json({ generated: await syncRecurring(db, workspaceId, c.req.valid('json').until) });
+  });
+
+  // Charges what is due up to a date: MSI installments and automatic fixed charges.
+  // Idempotent, so a scheduled job (EventBridge in AWS) can call it every day.
+  app.post('/schedules/charge-due', zValidator('json', requests.scheduleHorizon), async (c) => {
+    const { until } = c.req.valid('json');
+    const result = await chargeDue(db, workspaceId, until);
+    return c.json({
+      until,
+      generated: result.generated,
+      charged: result.charged.map(({ occurrence: o, transactionId, created }) => ({
+        occurrence_id: o.id, concept: o.concept, due_on: o.due_on, amount_atoms: money(o.expected_amount_atoms), transaction_id: transactionId, created,
+      })),
+      waiting: result.waiting.map(occurrenceBody),
+    } satisfies Body<typeof responses.chargeDueResult>);
+  });
+
+  // What is not paid yet will not be charged; what was paid stays.
+  app.post('/schedules/:id/cancel', async (c) => {
+    return c.json({ cancelledOccurrences: await cancelSchedule(db, workspaceId, c.req.param('id')) });
+  });
+
+  app.get('/occurrences', zValidator('query', requests.occurrencesQuery), async (c) => {
+    const { state, from, to } = c.req.valid('query');
+    let query = occurrenceQuery(db, workspaceId);
+    if (state) query = query.where('o.state', '=', state);
+    if (from) query = query.where('o.due_on', '>=', from);
+    if (to) query = query.where('o.due_on', '<=', to);
+    return c.json((await query.execute()).map(occurrenceBody) satisfies Body<typeof responses.scheduledOccurrence>[]);
+  });
+
   return app;
+}
+
+function occurrenceBody(o: Awaited<ReturnType<ReturnType<typeof occurrenceQuery>['execute']>>[number]) {
+  return {
+    id: o.id, schedule_id: o.schedule_id, sequence_no: o.sequence_no, due_on: o.due_on, expected_atoms: money(o.expected_amount_atoms),
+    state: o.state, fulfilled_transaction_id: o.fulfilled_transaction_id, schedule_type: o.schedule_type, concept: o.concept,
+    account: o.account, account_id: o.account_id, direction: o.direction, auto_pay: o.auto_pay, installment_count: o.installment_count,
+  };
+}
+
+async function closingDayOf(db: Database, workspaceId: string, accountId: string): Promise<number | null> {
+  const account = await db.selectFrom('financial_account').select('closing_day')
+    .where('workspace_id', '=', workspaceId).where('id', '=', accountId).executeTakeFirst();
+  return account?.closing_day ?? null;
 }
 
 async function occurrenceIds(db: Database, scheduleId: string) {
