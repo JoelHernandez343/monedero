@@ -2,6 +2,7 @@ import type { CreateSchedule } from '@monedero/contract';
 import type { Database } from '../db/client.ts';
 import { addDays, addMonths, dayOfMonth } from '../dates.ts';
 import { uuidv7 } from '../ids.ts';
+import { money } from '../http.ts';
 import { LedgerError } from './errors.ts';
 import { postTransaction } from './post-transaction.ts';
 
@@ -104,6 +105,15 @@ export function occurrenceQuery(db: Database, workspaceId: string) {
 }
 
 type Row = Awaited<ReturnType<ReturnType<typeof occurrenceQuery>['execute']>>[number];
+
+/** An occurrence as the contract sends it. */
+export function occurrenceBody(o: Row) {
+  return {
+    id: o.id, schedule_id: o.schedule_id, sequence_no: o.sequence_no, due_on: o.due_on, expected_atoms: money(o.expected_amount_atoms),
+    state: o.state, fulfilled_transaction_id: o.fulfilled_transaction_id, schedule_type: o.schedule_type, concept: o.concept,
+    account: o.account, account_id: o.account_id, direction: o.direction, auto_pay: o.auto_pay, installment_count: o.installment_count,
+  };
+}
 
 /**
  * Creates what is missing up to `until` and charges what is due: MSI installments

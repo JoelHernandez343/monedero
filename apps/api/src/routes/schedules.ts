@@ -5,7 +5,7 @@ import type { Database } from '../db/client.ts';
 import { type Body, money } from '../http.ts';
 import { uuidv7 } from '../ids.ts';
 import { LedgerError } from '../ledger/post-transaction.ts';
-import { cancelSchedule, chargeDue, installmentOccurrences, occurrenceQuery, syncRecurring } from '../ledger/schedules.ts';
+import { cancelSchedule, chargeDue, installmentOccurrences, occurrenceBody, occurrenceQuery, syncRecurring } from '../ledger/schedules.ts';
 
 function validate(input: CreateSchedule): void {
   if (input.type === 'INSTALLMENT') {
@@ -171,14 +171,6 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
   });
 
   return app;
-}
-
-function occurrenceBody(o: Awaited<ReturnType<ReturnType<typeof occurrenceQuery>['execute']>>[number]) {
-  return {
-    id: o.id, schedule_id: o.schedule_id, sequence_no: o.sequence_no, due_on: o.due_on, expected_atoms: money(o.expected_amount_atoms),
-    state: o.state, fulfilled_transaction_id: o.fulfilled_transaction_id, schedule_type: o.schedule_type, concept: o.concept,
-    account: o.account, account_id: o.account_id, direction: o.direction, auto_pay: o.auto_pay, installment_count: o.installment_count,
-  };
 }
 
 async function closingDayOf(db: Database, workspaceId: string, accountId: string): Promise<number | null> {

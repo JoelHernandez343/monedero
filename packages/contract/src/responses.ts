@@ -142,6 +142,18 @@ export const chargeDueResult = z.object({
   waiting: z.array(scheduledOccurrence),
 });
 
+/** What still needs attention on a date. */
+export const pendingReport = z.object({
+  as_of: isoDate,
+  until: isoDate,
+  /** Statements already closed with something left to pay, due by `until` or overdue. */
+  statements: z.array(z.object({ cycle_id: id, card: z.string(), closes_on: isoDate, due_on: isoDate, pending_atoms: atomsText })),
+  /** Due installments and automatic fixed charges not charged yet (charge-due charges them). */
+  to_charge: z.array(scheduledOccurrence),
+  /** Due fixed charges paid by hand that no expense pays yet. */
+  to_pay_by_hand: z.array(scheduledOccurrence),
+});
+
 export const schedulesSynced = z.object({ generated: z.number().int() });
 export const scheduleCancelled = z.object({ cancelledOccurrences: z.number().int() });
 
@@ -221,6 +233,7 @@ export type CardCycle = z.infer<typeof cardCycle>;
 export type Card = z.infer<typeof card>;
 export type Occurrence = z.infer<typeof scheduledOccurrence>;
 export type ChargeDueResult = z.infer<typeof chargeDueResult>;
+export type PendingReport = z.infer<typeof pendingReport>;
 export type TransactionSummary = z.infer<typeof transactionSummary>;
 export type TransactionDetail = z.infer<typeof transactionDetail>;
 export type ScheduleSummary = z.infer<typeof scheduleSummary>;

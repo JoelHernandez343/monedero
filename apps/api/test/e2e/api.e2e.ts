@@ -344,6 +344,18 @@ describe('scheduled charges', () => {
     assert.equal(twice.status, 422);
   });
 
+  test('reports what is pending on a date', async () => {
+    const { status, body } = await request('GET', '/reports/pending?asOf=2027-04-10');
+    assert.equal(status, 200);
+    assert.equal(body.until, '2027-04-25');
+    // The statement that closed April 5 (Phone and Music) is due April 25.
+    assert.ok(body.statements.some((s: { closes_on: string; due_on: string }) => s.closes_on === '2027-04-05' && s.due_on === '2027-04-25'));
+    assert.deepEqual(body.to_charge, []); // charge-due ran up to April 20
+    // March's power bill was paid by hand; April's is still open.
+    assert.deepEqual(body.to_pay_by_hand.map((o: { concept: string; due_on: string }) => `${o.concept} ${o.due_on}`), ['Power 2027-04-05']);
+    responses.pendingReport.parse(body);
+  });
+
   test('cancels a plan: what is not paid yet is never charged', async () => {
     const phone = (await occurrences('Phone'))[0];
     assert.equal((await request('POST', `/schedules/${phone.schedule_id}/cancel`, {})).status, 200);

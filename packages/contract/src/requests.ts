@@ -149,6 +149,8 @@ export const occurrencesQuery = z.object({
 });
 
 export const balancesQuery = z.object({ asOf: isoDate.optional() });
+/** What is pending on a date, with statements due within `days` after it (default 15: a fortnight). */
+export const pendingQuery = z.object({ asOf: isoDate, days: z.coerce.number().int().min(0).max(366).default(15) });
 export const spendingQuery = z.object({ month });
 export const debtReportQuery = z.object({ from: isoDate.optional(), to: isoDate.optional() });
 

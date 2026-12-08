@@ -3,7 +3,9 @@ import { requests, type responses } from '@monedero/contract';
 import { Hono } from 'hono';
 import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
+import { addDays } from '../dates.ts';
 import { type Body, money } from '../http.ts';
+import { occurrenceBody, occurrenceQuery } from '../ledger/schedules.ts';
 
 /** Columns of the workbook's debt sheet that come from charges. */
 const CHARGE_BUCKETS = ['monthly_spending', 'transport', 'food', 'deferred', 'fixed', 'external'] as const;
@@ -125,6 +127,41 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
         total: money(available + sum(reserved)),
       };
     }) satisfies Body<typeof responses.cashReportRow>[]);
+  });
+
+  // What needs attention on a date: statements to pay before the next fortnight,
+  // and scheduled charges due but not charged or paid. Read-only: recurring
+  // occurrences appear once /schedules/sync (or charge-due) has created them.
+  app.get('/reports/pending', zValidator('query', requests.pendingQuery), async (c) => {
+    const { asOf, days } = c.req.valid('query');
+    const until = addDays(asOf, days);
+    const cycles = await db
+      .selectFrom('card_cycle as c')
+      .innerJoin('financial_account as f', 'f.id', 'c.account_id')
+      .leftJoin('ledger_entry as e', (join) => join.onRef('e.card_cycle_id', '=', 'c.id').on('e.status', '=', 'POSTED').on('e.reality', '=', 'ACTUAL'))
+      .select((eb) => ['c.id', 'f.stable_name', 'c.closes_on', 'c.due_on', sql<bigint>`coalesce(sum(${eb.ref('e.amount_atoms')}), 0)::bigint`.as('net_atoms')])
+      .where('c.workspace_id', '=', workspaceId)
+      .where('c.closes_on', '<=', asOf)
+      .where('c.due_on', '<=', until)
+      .groupBy(['c.id', 'f.stable_name', 'c.closes_on', 'c.due_on'])
+      .orderBy('c.due_on')
+      .execute();
+    const due = await occurrenceQuery(db, workspaceId)
+      .where('o.state', '=', 'SCHEDULED')
+      .where('s.status', '=', 'ACTIVE')
+      .where('o.due_on', '<=', asOf)
+      .execute();
+    const automatic = (o: (typeof due)[number]) => o.schedule_type === 'INSTALLMENT' || (o.direction === 'OUTFLOW' && o.auto_pay === true);
+    return c.json({
+      as_of: asOf,
+      until,
+      // Purchases are credits (negative) on the card: pending = -net.
+      statements: cycles.filter((cycle) => -cycle.net_atoms >= 100n).map((cycle) => ({
+        cycle_id: cycle.id, card: cycle.stable_name, closes_on: cycle.closes_on, due_on: cycle.due_on, pending_atoms: money(-cycle.net_atoms),
+      })),
+      to_charge: due.filter(automatic).map(occurrenceBody),
+      to_pay_by_hand: due.filter((o) => !automatic(o) && o.direction === 'OUTFLOW').map(occurrenceBody),
+    } satisfies Body<typeof responses.pendingReport>);
   });
 
   // The workbook's debt sheet, computed from the ledger: one row per card cycle.
