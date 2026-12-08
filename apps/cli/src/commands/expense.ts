@@ -1,57 +1,36 @@
-import { type Command, dateOption, parse, pick, required, UsageError } from '../cli.ts';
-import { today } from '../dates.ts';
-import { expenseAccounts, expenseCategories, recordExpense } from '../expenses.ts';
-import { formatAtoms, parseAmountToAtoms } from '../money.ts';
-import { emit } from '../output.ts';
+import { required, UsageError } from '../cli.ts';
+import { formatAtoms } from '../money.ts';
+import { expense as buildExpense, expenseCategories, paymentSources, receivables } from '../movements.ts';
+import { amountOption, choose, COMMON_HELP, runMovement, subcommand, text } from './movement.ts';
 
-const usage = `Usage: monedero expense add --description TEXT --amount AMOUNT --account NAME --category NAME
-                            [--date YYYY-MM-DD] [--key KEY] [--json]
+const usage = `Usage: monedero expense add --amount AMOUNT --account NAME (--category NAME | --owed-by NAME)
+                            [--owed AMOUNT] [--date D] [--description TEXT] [--key KEY] [--json]
 
-Records an expense paid with a card or a cash account.
-  --amount     "1200.50", "$350", or a sum such as "1200+350-50"
-  --account    a card or cash account, by name or ledger code
-  --category   by name or code, e.g. FOOD
-  --date       default: today
-  --key        idempotency key: running again with the same key never records twice`;
+An expense paid with a card or a cash account. A card charge goes to the card
+cycle of its date.
+  --account      the card or cash account that paid, by name or ledger code
+  --category     what it was, by name or code (e.g. FOOD)
+  --owed-by      someone who will pay you back part or all of it
+  --owed         how much of it they owe (default: all of it)
+${COMMON_HELP}`;
 
-export interface ExpenseReport {
-  transactionId: string;
-  created: boolean;
-  date: string;
-  description: string;
-  amountAtoms: bigint;
-  account: string;
-  category: string;
-}
-
-async function add(args: string[], output: { json: boolean }) {
-  const { values } = parse(args, {
-    description: { type: 'string' }, amount: { type: 'string' }, account: { type: 'string' },
-    category: { type: 'string' }, date: { type: 'string' }, key: { type: 'string' },
-  }, usage);
-  const description = required(values.description, '--description', usage).trim();
-  const amountText = required(values.amount, '--amount', usage);
-  const amountAtoms = parseAmountToAtoms(amountText);
-  if (amountAtoms === undefined || amountAtoms <= 0n) throw new UsageError(`--amount must be a positive amount, got "${amountText}"`);
-  const date = dateOption(values.date, '--date') ?? today();
-
-  const [accounts, categories] = await Promise.all([expenseAccounts(), expenseCategories()]);
-  const account = pick(accounts, required(values.account, '--account', usage), (a) => [a.label.replace(/ \(available\)$/, ''), a.label, a.code], 'account');
-  const category = pick(categories, required(values.category, '--category', usage), (c) => [c.display_name, c.code], 'category');
-
-  const result = await recordExpense({
-    description, amountAtoms, account, categoryId: category.id, date, ...(values.key ? { idempotencyKey: values.key } : {}),
-  });
-  const report: ExpenseReport = {
-    ...result, date, description, amountAtoms, account: account.label, category: category.display_name,
+export const expense = subcommand('add', usage, (args, output) => runMovement(args, output, usage, {
+  account: { type: 'string' }, category: { type: 'string' }, 'owed-by': { type: 'string' }, owed: { type: 'string' },
+}, async ({ values, catalog, amountAtoms, date }) => {
+  const source = choose(paymentSources(catalog), required(text(values.account), '--account', usage), 'account');
+  const owedBy = text(values['owed-by']);
+  const owedAtoms = text(values.owed) === undefined ? amountAtoms : amountOption(text(values.owed), usage);
+  if (text(values.owed) !== undefined && !owedBy) throw new UsageError(`--owed needs --owed-by\n\n${usage}`);
+  const owed = owedBy ? { receivable: choose(receivables(catalog), owedBy, 'person who owes you'), amountAtoms: owedAtoms } : undefined;
+  const categoryName = text(values.category);
+  if (!categoryName && (!owed || owed.amountAtoms < amountAtoms)) throw new UsageError(`Missing --category\n\n${usage}`);
+  const category = categoryName ? choose(expenseCategories(catalog), categoryName, 'category') : undefined;
+  return {
+    request: buildExpense(catalog, { date, description: text(values.description), key: text(values.key), amountAtoms, source, categoryId: category?.id, owed }),
+    details: {
+      on: source.label,
+      ...(category ? { category: category.label } : {}),
+      ...(owed ? { 'owed by': `${owed.receivable.label} (${owed.amountAtoms === amountAtoms ? 'all of it' : formatAtoms(owed.amountAtoms)})` } : {}),
+    },
   };
-  emit(report, output, (r) => `\n  ${r.created ? 'Recorded' : 'Already recorded'}: ${r.description}, ${formatAtoms(r.amountAtoms)} on ${r.account} (${r.category}, ${r.date})\n`);
-}
-
-export const expense: Command = {
-  usage,
-  async run(args, output) {
-    if (args[0] !== 'add') throw new UsageError(usage);
-    return add(args.slice(1), output);
-  },
-};
+}));

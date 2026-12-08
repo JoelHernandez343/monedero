@@ -1,0 +1,272 @@
+import { useState, type ReactNode } from 'react';
+import { Box, Text, useInput } from 'ink';
+import { api, type Balance, type DebtReportRow, type ScheduleSummary } from '../api.ts';
+import { addMonths, today } from '../dates.ts';
+import { formatAtoms } from '../money.ts';
+import { pageOf, useApi } from './hooks.ts';
+import { Table } from './table.tsx';
+
+// The read-only views. Keys are the same everywhere: ↑↓ change the page (↓ older,
+// ↑ newer) and ←→ change what the view is about (the card, section, month, or date).
+
+export function Loading({ error, children }: { error?: string | undefined; children?: ReactNode }) {
+  if (error) return <Text color="red">{`Error: ${error}`}</Text>;
+  return children ? <>{children}</> : <Text dimColor>Loading…</Text>;
+}
+
+export function Footer({ keys }: { keys: string }) {
+  return <Box marginTop={1}><Text dimColor>{keys}</Text></Box>;
+}
+
+const BACK = 'esc back · q quit';
+const pageLabel = (page: number, pages: number) => (pages > 1 ? `page ${page + 1}/${pages}` : '');
+
+/** ↑↓ paging for a view, with the page kept in range by pageOf. */
+function usePaging() {
+  const [page, setPage] = useState(0);
+  useInput((_input, key) => {
+    if (key.downArrow) setPage((p) => p + 1);
+    if (key.upArrow) setPage((p) => Math.max(0, p - 1));
+  });
+  return [page, setPage] as const;
+}
+
+// --- Balances: the balance sheet row of any date ----------------------------------------
+
+const owed = (b: Balance) => -BigInt(b.balance_atoms);
+
+/** The workbook's balance row on a date with cash movements; ←→ travel in time. */
+export function BalancesView() {
+  const cash = useApi(() => api.cashReport(), []);
+  const accounts = useApi(() => api.accounts(), []);
+  const cardName = (b: Balance) => accounts.data?.find((a) => a.ledger_account_id === b.id)?.stable_name ?? b.code;
+  const rows = cash.data ?? [];
+  const [chosen, setChosen] = useState<number>();
+  const index = Math.min(chosen ?? rows.length - 1, rows.length - 1);
+  const row = rows[index];
+  const balances = useApi(() => (row ? api.balances(row.date) : Promise.resolve([])), [row?.date]);
+  useInput((_input, key) => {
+    if (key.leftArrow) setChosen(Math.max(0, index - 1));
+    if (key.rightArrow) setChosen(Math.min(rows.length - 1, index + 1));
+  });
+
+  const cards = (balances.data ?? []).filter((b) => b.role === 'CARD_LIABILITY' && b.balance_atoms !== '0');
+  const receivable = (balances.data ?? []).filter((b) => b.role === 'RECEIVABLE' && b.balance_atoms !== '0');
+  const line = (label: string, atoms: bigint | string, color?: string) => (
+    <Text key={label}>
+      {`  ${label.padEnd(26)}`}
+      <Text {...(color ? { color } : {})}>{formatAtoms(atoms).padStart(15)}</Text>
+    </Text>
+  );
+
+  return (
+    <Loading error={cash.error ?? balances.error}>
+      {cash.data && (row ? (
+        <Box flexDirection="column">
+          <Text>
+            <Text bold color="cyan">{`BALANCES ON ${row.date}`}</Text>
+            <Text dimColor>{`   ${index + 1} of ${rows.length} dates with cash movements${index === rows.length - 1 ? ' · latest' : ''}`}</Text>
+          </Text>
+          <Box flexDirection="column" marginTop={1}>
+            <Text dimColor>  That day</Text>
+            {line('Income', row.income)}
+            {line('Adjustments', row.adjustments)}
+            {line('Card payments', row.card_payments)}
+          </Box>
+          <Box flexDirection="column" marginTop={1}>
+            <Text dimColor>  At the end of the day</Text>
+            {line('Available (left)', row.available, 'green')}
+            {row.envelopes.map((e) => line(e.name ?? e.code, e.balance))}
+            {line('Total cash', row.total, 'cyan')}
+          </Box>
+          {balances.data && (
+            <Box flexDirection="column" marginTop={1}>
+              <Text dimColor>  Owed on cards and to you</Text>
+              {cards.map((b) => line(cardName(b), owed(b), 'yellow'))}
+              {receivable.map((b) => line(`${b.display_name ?? b.code.replace(/^asset:receivable:/, '')} owes you`, b.balance_atoms, 'magenta'))}
+              {cards.length + receivable.length === 0 && <Text dimColor>  Nothing</Text>}
+            </Box>
+          )}
+        </Box>
+      ) : <Text dimColor>No cash movements yet</Text>)}
+      <Footer keys={`←→ earlier/later date · ${BACK}`} />
+    </Loading>
+  );
+}
+
+// --- Cards: cycles of one card, 12 per page ------------------------------------------------
+
+const CYCLES_PER_PAGE = 12;
+const pendingColor = (row: DebtReportRow) => {
+  const pending = BigInt(row.pending);
+  return pending >= 100n ? 'yellow' : pending <= -100n ? 'magenta' : 'green';
+};
+
+export function CardsView() {
+  const accounts = useApi(() => api.accounts(), []);
+  const debt = useApi(() => api.debtReport(), []);
+  const [cardIndex, setCardIndex] = useState(0);
+  const [page, setPage] = usePaging();
+  const cards = (accounts.data ?? []).filter((a) => a.account_type === 'CREDIT_CARD');
+  // ←→ wrap around the cards, and each card starts on its newest cycles.
+  useInput((_input, key) => {
+    const step = key.leftArrow ? -1 : key.rightArrow ? 1 : 0;
+    if (step !== 0 && cards.length > 0) {
+      setCardIndex((i) => (i + step + cards.length) % cards.length);
+      setPage(0);
+    }
+  });
+  const card = cards[cardIndex % Math.max(cards.length, 1)];
+  const cycles = (debt.data ?? []).filter((row) => row.account === card?.stable_name).toReversed();
+  const shown = pageOf(cycles, page, CYCLES_PER_PAGE);
+
+  return (
+    <Loading error={accounts.error ?? debt.error}>
+      {accounts.data && debt.data && (
+        <Box flexDirection="column">
+          <Text>
+            {cards.map((c) => (
+              <Text key={c.id} {...(c.id === card?.id ? { color: 'cyan', bold: true } : { dimColor: true })}>{` ${c.stable_name} `}</Text>
+            ))}
+          </Text>
+          {card && <Text dimColor>{`Limit ${card.credit_limit_atoms ? formatAtoms(card.credit_limit_atoms) : '—'} · closes on day ${card.closing_day ?? '—'} · ${cycles.length} cycles`}</Text>}
+          <Table title={`CYCLES, NEWEST FIRST  ${pageLabel(shown.page, shown.pages)}`} rows={shown.rows} columns={[
+            { header: 'Closes', width: 10, value: (r) => r.closes_on },
+            { header: 'Due', width: 10, value: (r) => r.due_on },
+            { header: 'Spending', width: 12, align: 'right', value: (r) => formatAtoms(r.monthly_spending) },
+            { header: 'MSI', width: 11, align: 'right', value: (r) => formatAtoms(r.deferred) },
+            { header: 'Fixed', width: 10, align: 'right', value: (r) => formatAtoms(r.fixed) },
+            { header: 'Owed to you', width: 11, align: 'right', value: (r) => formatAtoms(r.external) },
+            { header: 'Debt', width: 12, align: 'right', value: (r) => formatAtoms(r.subtotal_debt) },
+            { header: 'Paid', width: 12, align: 'right', value: (r) => formatAtoms(r.payments) },
+            { header: 'Pending', width: 12, align: 'right', value: (r) => formatAtoms(r.pending), color: pendingColor },
+          ]} />
+        </Box>
+      )}
+      <Footer keys={`←→ card · ↓↑ older/newer cycles · ${BACK}`} />
+    </Loading>
+  );
+}
+
+// --- Spending by month ---------------------------------------------------------------------
+
+export function SpendingView() {
+  const [month, setMonth] = useState(today().slice(0, 7));
+  const { data, error } = useApi(() => api.spending(month), [month]);
+  useInput((_input, key) => {
+    if (key.leftArrow) setMonth((m) => addMonths(`${m}-01`, -1).slice(0, 7));
+    if (key.rightArrow) setMonth((m) => addMonths(`${m}-01`, 1).slice(0, 7));
+  });
+  const total = (data ?? []).reduce((sum, row) => sum + BigInt(row.spent_atoms), 0n);
+  return (
+    <Loading error={error}>
+      {data && (
+        <Box flexDirection="column">
+          <Table title={`SPENDING IN ${month}`} rows={data} empty="No spending this month" columns={[
+            { header: 'Category', width: 24, value: (r) => r.display_name ?? 'No category' },
+            { header: 'Spent', width: 14, align: 'right', value: (r) => formatAtoms(r.spent_atoms) },
+            { header: '%', width: 6, align: 'right', value: (r) => (total === 0n ? '' : `${BigInt(r.spent_atoms) * 100n / total}%`) },
+          ]} />
+          <Text bold>{`${'Total'.padEnd(24)}  ${formatAtoms(total).padStart(14)}`}</Text>
+        </Box>
+      )}
+      <Footer keys={`←→ month · ${BACK}`} />
+    </Loading>
+  );
+}
+
+// --- MSI and fixed charges: three sections, 12 per page ------------------------------------
+
+const SCHEDULES_PER_PAGE = 12;
+
+const SECTIONS: { title: string; rows: (all: ScheduleSummary[]) => ScheduleSummary[] }[] = [
+  {
+    title: 'Active MSI',
+    rows: (all) => all.filter((s) => s.schedule_type === 'INSTALLMENT' && s.pending > 0)
+      .toSorted((a, b) => (a.next_due_on ?? '').localeCompare(b.next_due_on ?? '')),
+  },
+  {
+    title: 'MSI history',
+    rows: (all) => all.filter((s) => s.schedule_type === 'INSTALLMENT' && s.pending === 0)
+      .toSorted((a, b) => b.starts_on.localeCompare(a.starts_on)),
+  },
+  {
+    title: 'Fixed charges',
+    rows: (all) => all.filter((s) => s.schedule_type === 'RECURRING')
+      .toSorted((a, b) => Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || a.concept.localeCompare(b.concept)),
+  },
+];
+
+export function SchedulesView() {
+  const { data, error } = useApi(() => api.schedules(), []);
+  const [section, setSection] = useState(0);
+  const [page, setPage] = usePaging();
+  useInput((_input, key) => {
+    const step = key.leftArrow ? -1 : key.rightArrow ? 1 : 0;
+    if (step !== 0) {
+      setSection((s) => (s + step + SECTIONS.length) % SECTIONS.length);
+      setPage(0);
+    }
+  });
+  const current = SECTIONS[section]!;
+  const shown = pageOf(current.rows(data ?? []), page, SCHEDULES_PER_PAGE);
+  const installments = current.title !== 'Fixed charges';
+
+  return (
+    <Loading error={error}>
+      {data && (
+        <Box flexDirection="column">
+          <Text>
+            {SECTIONS.map((s, i) => (
+              <Text key={s.title} {...(i === section ? { color: 'cyan', bold: true } : { dimColor: true })}>{` ${s.title} (${s.rows(data).length}) `}</Text>
+            ))}
+          </Text>
+          <Table title={`${current.title.toUpperCase()}  ${pageLabel(shown.page, shown.pages)}`} rows={shown.rows} empty="None" columns={installments ? [
+            { header: 'Concept', width: 28, value: (s) => s.concept },
+            { header: 'Card', width: 16, value: (s) => s.account },
+            { header: 'Started', width: 10, value: (s) => s.starts_on },
+            { header: 'Paid', width: 7, align: 'right', value: (s) => `${s.fulfilled}/${s.installment_count ?? s.fulfilled + s.pending}` },
+            { header: 'Total', width: 13, align: 'right', value: (s) => formatAtoms(s.total_amount_atoms ?? '0') },
+            { header: 'Left to pay', width: 13, align: 'right', value: (s) => formatAtoms(s.pending_atoms) },
+            { header: 'Next', width: 10, value: (s) => s.next_due_on ?? (s.status === 'ACTIVE' ? '—' : s.status.toLowerCase()) },
+          ] : [
+            { header: 'Concept', width: 28, value: (s) => s.concept },
+            { header: 'Card', width: 16, value: (s) => s.account },
+            { header: 'Amount', width: 13, align: 'right', value: (s) => formatAtoms(s.expected_amount_atoms ?? '0') },
+            { header: 'Status', width: 10, value: (s) => s.status.toLowerCase(), color: (s) => (s.status === 'ACTIVE' ? 'green' : 'gray') },
+          ]} />
+        </Box>
+      )}
+      <Footer keys={`←→ section · ↓↑ next/previous page · ${BACK}`} />
+    </Loading>
+  );
+}
+
+// --- Transactions: 24 per page, paged by the API -------------------------------------------
+
+const TRANSACTIONS_PER_PAGE = 24;
+
+export function TransactionsView() {
+  const [page, setPage] = usePaging();
+  // One extra row says whether an older page exists.
+  const { data, error } = useApi(
+    () => api.transactions({ limit: TRANSACTIONS_PER_PAGE + 1, offset: page * TRANSACTIONS_PER_PAGE }),
+    [page],
+  );
+  const hasOlder = (data?.length ?? 0) > TRANSACTIONS_PER_PAGE;
+  // Stay on the last page when ↓ goes past it.
+  if (data && data.length === 0 && page > 0) setPage(page - 1);
+  return (
+    <Loading error={error}>
+      {data && (
+        <Table title={`TRANSACTIONS, NEWEST FIRST  page ${page + 1}${hasOlder ? '' : ' (oldest)'}`} rows={data.slice(0, TRANSACTIONS_PER_PAGE)} columns={[
+          { header: 'Date', width: 10, value: (t) => t.effective_date },
+          { header: 'Type', width: 17, value: (t) => t.transaction_type },
+          { header: 'Amount', width: 13, align: 'right', value: (t) => formatAtoms(t.amount_atoms) },
+          { header: 'Description', width: 60, value: (t) => t.description },
+        ]} />
+      )}
+      <Footer keys={`↓↑ older/newer · ${BACK}`} />
+    </Loading>
+  );
+}

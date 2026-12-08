@@ -1,0 +1,87 @@
+import { describe, expect, test } from 'bun:test';
+import type { CardCycle } from '../src/api.ts';
+import {
+  type Catalog, cardPayment, cards, cashAccounts, cycleToPay, envelopeMove, envelopes, expense, receivables, refund,
+} from '../src/movements.ts';
+
+const id = (n: number) => `00000000-0000-7000-8000-${String(n).padStart(12, '0')}`;
+
+/** A fictional catalog: a card, a debit account with two envelopes, and Sam who owes you. */
+const catalog: Catalog = {
+  accounts: [
+    { id: id(201), stable_name: 'Card A', account_type: 'CREDIT_CARD', status: 'ACTIVE', credit_limit_atoms: '100000000', closing_day: 5, payment_window_days: 20, ledger_account_id: id(305), ledger_account_code: 'liability:card:card-a', role: 'CARD_LIABILITY' },
+    { id: id(202), stable_name: 'Debit', account_type: 'CASH', status: 'ACTIVE', credit_limit_atoms: null, closing_day: null, payment_window_days: null, ledger_account_id: id(302), ledger_account_code: 'asset:cash:debit:available', role: 'ENVELOPE_AVAILABLE' },
+  ],
+  ledgerAccounts: [
+    { id: id(302), code: 'asset:cash:debit:available', display_name: 'Available', account_class: 'ASSET', role: 'ENVELOPE_AVAILABLE', normal_balance: 'DEBIT', allows_direct_posting: true, financial_account_id: id(202), party_id: null },
+    { id: id(303), code: 'asset:cash:debit:savings', display_name: 'Savings', account_class: 'ASSET', role: 'ENVELOPE_RESERVED', normal_balance: 'DEBIT', allows_direct_posting: true, financial_account_id: id(202), party_id: null },
+    { id: id(306), code: 'asset:receivable:sam', display_name: null, account_class: 'ASSET', role: 'RECEIVABLE', normal_balance: 'DEBIT', allows_direct_posting: true, financial_account_id: null, party_id: id(102) },
+    { id: id(307), code: 'expense:general', display_name: null, account_class: 'EXPENSE', role: 'EXPENSE', normal_balance: 'DEBIT', allows_direct_posting: true, financial_account_id: null, party_id: null },
+  ],
+  categories: [{ id: id(401), parent_id: null, code: 'FOOD', display_name: 'Food' }],
+  parties: [{ id: id(102), kind: 'PERSON', display_name: 'Sam' }],
+};
+
+const card = cards(catalog)[0]!;
+const debit = cashAccounts(catalog)[0]!;
+const [available, savings] = envelopes(catalog, debit.financialAccountId) as [ReturnType<typeof envelopes>[number], ReturnType<typeof envelopes>[number]];
+const sam = receivables(catalog)[0]!;
+
+describe('movements', () => {
+  test('splits an expense between spending and what someone owes you', () => {
+    const request = expense(catalog, { date: '2026-11-20', amountAtoms: 10_000_000n, source: card, categoryId: id(401), owed: { receivable: sam, amountAtoms: 4_000_000n } });
+    expect(request.type).toBe('PURCHASE');
+    expect(request.description).toBe('Food');
+    expect(request.entries).toEqual([
+      { ledgerAccountId: id(307), amountAtoms: '6000000', categoryId: id(401) },
+      { ledgerAccountId: id(306), amountAtoms: '4000000' },
+      { ledgerAccountId: id(305), amountAtoms: '-10000000' },
+    ]);
+  });
+
+  test('records a purchase made entirely for someone else', () => {
+    const request = expense(catalog, { date: '2026-11-21', amountAtoms: 3_000_000n, source: debit, owed: { receivable: sam, amountAtoms: 3_000_000n } });
+    expect(request.type).toBe('CASH_EXPENSE');
+    expect(request.description).toBe('Purchase for Sam');
+    expect(request.entries.map((e) => e.ledgerAccountId)).toEqual([id(306), id(302)]);
+  });
+
+  test('needs a category for the part you spend', () => {
+    expect(() => expense(catalog, { date: '2026-11-20', amountAtoms: 100n, source: card })).toThrow('needs a category');
+  });
+
+  test('names envelope moves after what they do', () => {
+    expect(envelopeMove({ date: '2026-11-15', amountAtoms: 1n, from: available, to: savings }).description).toBe('Set aside in Savings');
+    expect(envelopeMove({ date: '2026-11-15', amountAtoms: 1n, from: savings, to: available }).description).toBe('Take out of Savings');
+    expect(() => envelopeMove({ date: '2026-11-15', amountAtoms: 1n, from: savings, to: savings })).toThrow('two different');
+  });
+
+  test('applies a card payment to its statement and keeps a given description', () => {
+    const request = cardPayment({ date: '2026-12-10', description: 'December statement', amountAtoms: 5n, card, cycleId: id(501), from: debit });
+    expect(request.description).toBe('December statement');
+    expect(request.entries[0]).toEqual({ ledgerAccountId: id(305), amountAtoms: '5', cardCycleId: id(501) });
+  });
+
+  test('sends a refund back to the account with its category', () => {
+    const request = refund(catalog, { date: '2026-11-22', amountAtoms: 500_000n, to: card, categoryId: id(401) });
+    expect(request.entries).toEqual([
+      { ledgerAccountId: id(305), amountAtoms: '500000' },
+      { ledgerAccountId: id(307), amountAtoms: '-500000', categoryId: id(401) },
+    ]);
+  });
+
+  test('rejects amounts that are not positive', () => {
+    expect(() => refund(catalog, { date: '2026-11-22', amountAtoms: 0n, to: card, categoryId: id(401) })).toThrow('positive');
+  });
+});
+
+describe('cycleToPay', () => {
+  const cycle = (closes_on: string, pending: string): CardCycle => ({ id: closes_on, starts_on: closes_on, closes_on, due_on: closes_on, pending_atoms: pending });
+
+  test('picks the latest closed statement with something pending', () => {
+    const cycles = [cycle('2026-10-05', '100'), cycle('2026-11-05', '0'), cycle('2026-12-05', '500')];
+    expect(cycleToPay(cycles, '2026-11-20')?.closes_on).toBe('2026-10-05');
+    expect(cycleToPay(cycles, '2026-12-10')?.closes_on).toBe('2026-12-05');
+    expect(cycleToPay(cycles, '2026-10-01')).toBeUndefined();
+  });
+});

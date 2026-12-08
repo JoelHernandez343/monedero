@@ -60,7 +60,7 @@ export const api = {
   categories: () => call('GET', '/categories', responses.category.array()),
   accounts: () => call('GET', '/accounts', responses.account.array()),
   cardCycles: (accountId: string) => call('GET', `/cards/${accountId}/cycles`, responses.cardCycle.array()),
-  transactions: (params: { limit?: number; from?: string; to?: string } = {}) =>
+  transactions: (params: { limit?: number; offset?: number; from?: string; to?: string } = {}) =>
     call('GET', `/transactions${query(params)}`, responses.transactionSummary.array()),
   schedules: () => call('GET', '/schedules', responses.scheduleSummary.array()),
   balances: (asOf?: string) => call('GET', `/balances${query({ asOf })}`, responses.balance.array()),

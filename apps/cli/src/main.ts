@@ -11,7 +11,12 @@ Usage:
   monedero spending                Spending by category in a month
   monedero schedules               MSI to pay and active fixed charges
   monedero transactions            Latest transactions
-  monedero expense add             Record an expense
+  monedero expense add             Record an expense (or a purchase someone owes you)
+  monedero income add              Record income, e.g. the fortnight's salary
+  monedero payment add             Pay a card statement
+  monedero envelope move           Move money between envelopes (set aside, take out)
+  monedero reimbursement add       Someone pays you back
+  monedero refund add              Money returned for a purchase
   monedero migrate <step>          Spreadsheet migration: import, compare, export
 
   monedero <command> --help        Options of a command
@@ -29,6 +34,11 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
   schedules: async () => (await import('./commands/schedules.tsx')).schedules,
   transactions: async () => (await import('./commands/transactions.tsx')).transactions,
   expense: async () => (await import('./commands/expense.ts')).expense,
+  income: async () => (await import('./commands/income.ts')).income,
+  payment: async () => (await import('./commands/payment.ts')).payment,
+  envelope: async () => (await import('./commands/envelope.ts')).envelope,
+  reimbursement: async () => (await import('./commands/reimbursement.ts')).reimbursement,
+  refund: async () => (await import('./commands/refund.ts')).refund,
   migrate: async () => (await import('./commands/migrate/index.ts')).migrate,
 };
 

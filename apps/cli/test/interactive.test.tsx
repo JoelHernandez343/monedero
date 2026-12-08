@@ -9,7 +9,10 @@ describe('interactive menu', () => {
   test('lists every view and describes the selected one', () => {
     const { lastFrame, unmount } = render(<App />);
     const frame = lastFrame()!;
-    for (const label of ['Balances', 'Cards', 'Monthly spending', 'MSI and fixed charges', 'Latest transactions', 'Record an expense']) {
+    for (const label of [
+      'Balances', 'Cards', 'Monthly spending', 'MSI and fixed charges', 'Transactions',
+      'Record an expense', 'Record income', 'Pay a card', 'Move between envelopes', 'Someone pays you back', 'Record a refund',
+    ]) {
       expect(frame).toContain(label);
     }
     expect(frame).toContain('❯ Balances');
@@ -22,6 +25,14 @@ describe('interactive menu', () => {
     await tick();
     expect(lastFrame()).toContain('❯ Cards');
     expect(lastFrame()).toContain('Cycles of each card');
+    unmount();
+  });
+
+  test('wraps from the first entry to the last', async () => {
+    const { lastFrame, stdin, unmount } = render(<App />);
+    stdin.write('\u001B[A');
+    await tick();
+    expect(lastFrame()).toContain('❯ Record a refund');
     unmount();
   });
 });
