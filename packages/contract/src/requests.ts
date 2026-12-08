@@ -74,7 +74,29 @@ export const listTransactions = z.object({
   /** Rows to skip, for paging: newest first, so offset 24 is the second page of 24. */
   offset: z.coerce.number().int().min(0).default(0),
   type: transactionType.optional(),
+  /** Reversed transactions and their reversals are hidden unless this is "true". */
+  includeReversed: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
 });
+
+/** Changes that only describe a transaction; money is corrected with a reversal. */
+export const editTransaction = z
+  .object({
+    description: z.string().min(1).optional(),
+    note: z.string().nullable().optional(),
+    merchantPartyId: id.nullable().optional(),
+    lines: z.array(z.object({
+      lineNo: z.number().int().positive(),
+      categoryId: id.optional(),
+      /** Only for a card payment's card line: the statement it pays. */
+      cardCycleId: id.optional(),
+    })).default([]),
+  })
+  .refine((e) => e.description !== undefined || e.note !== undefined || e.merchantPartyId !== undefined || e.lines.length > 0, 'Send at least one change');
+
+export const reverseTransaction = z.object({ description: z.string().min(1).optional() });
+
+/** Reverses a transaction and records its corrected version (a full new transaction). */
+export const correctTransaction = z.object({ transaction: postTransaction });
 
 export const occurrence = z.object({
   sequenceNo: z.number().int().positive(),
@@ -116,6 +138,8 @@ export const debtReportQuery = z.object({ from: isoDate.optional(), to: isoDate.
 export type CreateCardInput = z.input<typeof createCard>;
 export type CreateCycleInput = z.input<typeof createCycle>;
 export type UpdateCardInput = z.input<typeof updateCard>;
+export type EditTransactionInput = z.input<typeof editTransaction>;
+export type CorrectTransactionInput = z.input<typeof correctTransaction>;
 export type UpdateCycleInput = z.input<typeof updateCycle>;
 export type PostTransactionInput = z.input<typeof postTransaction>;
 export type CreateScheduleInput = z.input<typeof createSchedule>;

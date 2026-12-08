@@ -17,6 +17,9 @@ const ERROR_STATUS: Record<LedgerErrorCode, 404 | 409 | 422> = {
   CARD_CYCLE_UNKNOWN: 422,
   INVALID_CYCLE: 422,
   UNKNOWN_CYCLE: 404,
+  UNKNOWN_TRANSACTION: 404,
+  CANNOT_REVERSE: 409,
+  INVALID_EDIT: 422,
 };
 
 export function createApp(db: Database, workspaceId: string): Hono {

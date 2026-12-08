@@ -287,6 +287,76 @@ describe('accounts, cycles, and schedules', () => {
   });
 });
 
+describe('corrections', () => {
+  const find = async (key: string, all = true) =>
+    (await request('GET', `/transactions?limit=200${all ? '&includeReversed=true' : ''}`)).body.find((t: { idempotency_key: string }) => t.idempotency_key === key);
+
+  test('reverses a transaction on its own date and reopens the installment it paid', async () => {
+    const original = await find('e2e:tv-1');
+    const first = await request('POST', `/transactions/${original.id}/reverse`, {});
+    assert.equal(first.status, 201);
+    const again = await request('POST', `/transactions/${original.id}/reverse`, {});
+    assert.equal(again.status, 200);
+    assert.equal(again.body.transactionId, first.body.transactionId);
+
+    const reversal = (await request('GET', `/transactions/${first.body.transactionId}`)).body;
+    assert.equal(reversal.reversal_of_id, original.id);
+    assert.equal(reversal.effective_date, original.effective_date);
+    assert.equal(reversal.description, 'Reversal of: TV (1/3)');
+    assert.deepEqual(reversal.entries.map((e: { amount_atoms: string }) => e.amount_atoms), [mxn(-1_000), mxn(1_000)]);
+
+    const tv = (await request('GET', '/schedules')).body.find((s: { concept: string }) => s.concept === 'TV');
+    assert.deepEqual([tv.fulfilled, tv.pending], [0, 3]);
+    const debt = await request('GET', '/reports/debt?from=2026-12-05&to=2026-12-05');
+    assert.equal(debt.body[0].deferred, '0');
+  });
+
+  test('hides reversed pairs unless asked for', async () => {
+    assert.equal(await find('e2e:tv-1', false), undefined);
+    assert.equal(await find('reversal:' + (await find('e2e:tv-1')).id, false), undefined);
+    assert.ok((await find('e2e:tv-1')).reversed_by_id);
+  });
+
+  test('does not reverse a reversal', async () => {
+    const reversal = await find('reversal:' + (await find('e2e:tv-1')).id);
+    const { status, body } = await request('POST', `/transactions/${reversal.id}/reverse`, {});
+    assert.equal(status, 409);
+    assert.equal(body.error, 'CANNOT_REVERSE');
+  });
+
+  test('edits what describes a transaction and the statement a payment applies to', async () => {
+    const purchase = await find('e2e:groceries');
+    assert.equal((await request('PATCH', `/transactions/${purchase.id}`, {
+      description: 'Súper con Sam (editado)', lines: [{ lineNo: 1, categoryId: CATEGORY.household }],
+    })).status, 200);
+    const edited = (await request('GET', `/transactions/${purchase.id}`)).body;
+    assert.equal(edited.description, 'Súper con Sam (editado)');
+    assert.equal(edited.entries[0].category_id, CATEGORY.household);
+    assert.ok(edited.edited_at);
+
+    const payment = await find('e2e:payment');
+    assert.equal((await request('PATCH', `/transactions/${payment.id}`, { lines: [{ lineNo: 2, cardCycleId: CYCLE.nov }] })).status, 200);
+    const rejected = await request('PATCH', `/transactions/${purchase.id}`, { lines: [{ lineNo: 4, cardCycleId: CYCLE.nov }] });
+    assert.equal(rejected.status, 422);
+    assert.equal(rejected.body.error, 'INVALID_EDIT');
+  });
+
+  test('corrects an amount: reversal plus the right version', async () => {
+    const salary = await find('e2e:salary');
+    const before = (await request('GET', '/balances')).body.find((b: { code: string }) => b.code === 'asset:cash:test:available').balance_atoms;
+    const { status, body } = await request('POST', `/transactions/${salary.id}/correct`, { transaction: {
+      type: 'INCOME', effectiveDate: '2026-11-15', description: 'Quincena', idempotencyKey: 'e2e:salary-corrected',
+      entries: [{ ledgerAccountId: ACCOUNT.available, amountAtoms: mxn(16_000) }, { ledgerAccountId: ACCOUNT.salary, amountAtoms: mxn(-16_000) }],
+    } });
+    assert.equal(status, 201);
+    assert.ok(body.reversalId);
+    const visible = (await request('GET', '/transactions?limit=200')).body.filter((t: { description: string }) => t.description === 'Quincena');
+    assert.deepEqual(visible.map((t: { amount_atoms: string }) => t.amount_atoms), [mxn(16_000)]);
+    const after = (await request('GET', '/balances')).body.find((b: { code: string }) => b.code === 'asset:cash:test:available').balance_atoms;
+    assert.equal(BigInt(after) - BigInt(before), BigInt(mxn(1_000)));
+  });
+});
+
 describe('contract', () => {
   // Every read endpoint answers with the shape @monedero/contract promises its clients.
   const endpoints = [

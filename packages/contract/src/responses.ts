@@ -69,6 +69,10 @@ export const transactionSummary = z.object({
   description: z.string(),
   idempotency_key: z.string(),
   amount_atoms: atomsText,
+  /** Set on a reversal: the transaction it reverses. */
+  reversal_of_id: nullable(id),
+  /** Set on a reversed transaction: its reversal. */
+  reversed_by_id: nullable(id),
 });
 
 export const transactionDetail = z.object({
@@ -84,9 +88,13 @@ export const transactionDetail = z.object({
   merchant_party_id: nullable(id),
   note: nullable(z.string()),
   reversal_of_id: nullable(id),
+  reversed_by_id: nullable(id),
+  /** The scheduled occurrence (MSI installment, fixed charge) this transaction paid. */
+  fulfills_occurrence_id: nullable(id),
   idempotency_key: z.string(),
   created_at: z.string(),
   posted_at: nullable(z.string()),
+  edited_at: nullable(z.string()),
   created_by: nullable(z.string()),
   entries: z.array(z.object({
     line_no: z.number().int(),
@@ -99,6 +107,8 @@ export const transactionDetail = z.object({
     external_ref: nullable(z.string()),
   })),
 });
+
+export const transactionCorrected = z.object({ reversalId: id, transactionId: id, created: z.boolean() });
 
 export const scheduleCreated = z.object({
   scheduleId: id,

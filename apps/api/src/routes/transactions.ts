@@ -4,6 +4,7 @@ import { Hono } from 'hono';
 import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
 import { type Body, money } from '../http.ts';
+import { editTransaction, reverseTransaction } from '../ledger/corrections.ts';
 import { postTransaction } from '../ledger/post-transaction.ts';
 
 export function transactionRoutes(db: Database, workspaceId: string): Hono {
@@ -16,16 +17,18 @@ export function transactionRoutes(db: Database, workspaceId: string): Hono {
 
   // Newest first; `amount_atoms` is the sum of the debit lines (the size of the movement).
   app.get('/transactions', zValidator('query', requests.listTransactions), async (c) => {
-    const { from, to, limit, offset, type } = c.req.valid('query');
+    const { from, to, limit, offset, type, includeReversed } = c.req.valid('query');
     let query = db
       .selectFrom('financial_transaction as t')
       .innerJoin('ledger_entry as e', 'e.transaction_id', 't.id')
+      .leftJoin('financial_transaction as r', 'r.reversal_of_id', 't.id')
       .select((eb) => [
-        't.id', 't.transaction_type', 't.effective_date', 't.description', 't.idempotency_key',
+        't.id', 't.transaction_type', 't.effective_date', 't.description', 't.idempotency_key', 't.reversal_of_id',
+        'r.id as reversed_by_id',
         sql<bigint>`sum(greatest(${eb.ref('e.amount_atoms')}, 0))::bigint`.as('amount_atoms'),
       ])
       .where('t.workspace_id', '=', workspaceId)
-      .groupBy(['t.id', 't.transaction_type', 't.effective_date', 't.description', 't.idempotency_key'])
+      .groupBy(['t.id', 't.transaction_type', 't.effective_date', 't.description', 't.idempotency_key', 't.reversal_of_id', 'r.id'])
       .orderBy('t.effective_date', 'desc')
       .orderBy('t.id', 'desc')
       .limit(limit)
@@ -33,39 +36,74 @@ export function transactionRoutes(db: Database, workspaceId: string): Hono {
     if (from) query = query.where('t.effective_date', '>=', from);
     if (to) query = query.where('t.effective_date', '<=', to);
     if (type) query = query.where('t.transaction_type', '=', type);
+    // A reversed transaction and its reversal cancel out: hidden unless asked for.
+    if (!includeReversed) query = query.where('t.reversal_of_id', 'is', null).where('r.id', 'is', null);
     const rows = await query.execute();
     return c.json(rows.map((row) => ({ ...row, amount_atoms: money(row.amount_atoms) })) satisfies Body<typeof responses.transactionSummary>[]);
   });
 
   app.get('/transactions/:id', async (c) => {
-    const id = c.req.param('id');
-    const header = await db
-      .selectFrom('financial_transaction')
-      .selectAll()
-      .where('workspace_id', '=', workspaceId)
-      .where('id', '=', id)
-      .executeTakeFirst();
-    if (!header) return c.json({ error: 'NOT_FOUND' }, 404);
+    const detail = await transactionDetail(db, workspaceId, c.req.param('id'));
+    return detail ? c.json(detail satisfies Body<typeof responses.transactionDetail>) : c.json({ error: 'NOT_FOUND' }, 404);
+  });
 
-    const entries = await db
-      .selectFrom('ledger_entry as e')
-      .innerJoin('ledger_account as a', 'a.id', 'e.ledger_account_id')
-      .select([
-        'e.line_no', 'e.ledger_account_id', 'a.code as ledger_account_code',
-        'e.category_id', 'e.card_cycle_id', 'e.amount_atoms', 'e.memo', 'e.external_ref',
-      ])
-      .where('e.transaction_id', '=', id)
-      .orderBy('e.line_no')
-      .execute();
+  // A mirror of the transaction on its own date; what it paid is pending again.
+  app.post('/transactions/:id/reverse', zValidator('json', requests.reverseTransaction), async (c) => {
+    const result = await reverseTransaction(db, workspaceId, c.req.param('id'), c.req.valid('json').description);
+    return c.json(result satisfies Body<typeof responses.transactionPosted>, result.created ? 201 : 200);
+  });
 
-    return c.json({
-      ...header,
-      occurred_at: header.occurred_at.toISOString(),
-      created_at: header.created_at.toISOString(),
-      posted_at: header.posted_at?.toISOString() ?? null,
-      entries: entries.map((entry) => ({ ...entry, amount_atoms: money(entry.amount_atoms) })),
-    } satisfies Body<typeof responses.transactionDetail>);
+  // Description, note, merchant, a line's category, or the statement a payment applies to.
+  app.patch('/transactions/:id', zValidator('json', requests.editTransaction), async (c) => {
+    await editTransaction(db, workspaceId, c.req.param('id'), c.req.valid('json'));
+    return c.json((await transactionDetail(db, workspaceId, c.req.param('id')))! satisfies Body<typeof responses.transactionDetail>);
+  });
+
+  // Reverses the transaction, then records its corrected version. Not one
+  // database transaction, but retry-safe: both steps are idempotent, so sending
+  // the same request again finishes what a failure interrupted.
+  app.post('/transactions/:id/correct', zValidator('json', requests.correctTransaction), async (c) => {
+    const reversal = await reverseTransaction(db, workspaceId, c.req.param('id'));
+    const corrected = await postTransaction(db, workspaceId, c.req.valid('json').transaction);
+    return c.json({ reversalId: reversal.transactionId, ...corrected } satisfies Body<typeof responses.transactionCorrected>, corrected.created ? 201 : 200);
   });
 
   return app;
+}
+
+/** A transaction with its lines, what reversed it, and what it paid. */
+async function transactionDetail(db: Database, workspaceId: string, id: string) {
+  const header = await db
+    .selectFrom('financial_transaction')
+    .selectAll()
+    .where('workspace_id', '=', workspaceId)
+    .where('id', '=', id)
+    .executeTakeFirst();
+  if (!header) return undefined;
+
+  const entries = await db
+    .selectFrom('ledger_entry as e')
+    .innerJoin('ledger_account as a', 'a.id', 'e.ledger_account_id')
+    .select([
+      'e.line_no', 'e.ledger_account_id', 'a.code as ledger_account_code',
+      'e.category_id', 'e.card_cycle_id', 'e.amount_atoms', 'e.memo', 'e.external_ref',
+    ])
+    .where('e.transaction_id', '=', id)
+    .orderBy('e.line_no')
+    .execute();
+
+  const [reversal, occurrence] = await Promise.all([
+    db.selectFrom('financial_transaction').select('id').where('reversal_of_id', '=', id).executeTakeFirst(),
+    db.selectFrom('schedule_occurrence').select('id').where('fulfilled_transaction_id', '=', id).executeTakeFirst(),
+  ]);
+  return {
+    ...header,
+    reversed_by_id: reversal?.id ?? null,
+    fulfills_occurrence_id: occurrence?.id ?? null,
+    occurred_at: header.occurred_at.toISOString(),
+    created_at: header.created_at.toISOString(),
+    posted_at: header.posted_at?.toISOString() ?? null,
+    edited_at: header.edited_at?.toISOString() ?? null,
+    entries: entries.map((entry) => ({ ...entry, amount_atoms: money(entry.amount_atoms) })),
+  };
 }

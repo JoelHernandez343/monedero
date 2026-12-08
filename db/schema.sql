@@ -198,6 +198,9 @@ create table financial_transaction (
   idempotency_key text not null,
   created_at timestamptz not null default current_timestamp,
   posted_at timestamptz,
+  -- Last change to what describes the transaction (description, note,
+  -- merchant, a line's category or a payment's cycle); amounts never change.
+  edited_at timestamptz,
   created_by text,
   unique (workspace_id, id),
   unique (workspace_id, idempotency_key),
@@ -217,7 +220,11 @@ create table financial_transaction (
 --
 -- effective_date, reality, scenario_id, and status are copied from the header
 -- so balance and report queries read this table alone. Posting updates the
--- header and its entries in one transaction; afterwards none of them change.
+-- header and its entries in one transaction. Afterwards money never changes:
+-- accounts, amounts, and dates are corrected with a reversal (a mirror
+-- transaction whose reversal_of_id points at the original, on the same date).
+-- Only classification may be edited: a line's category, and the cycle a card
+-- payment applies to.
 --
 -- card_cycle_id links card liability lines to a billing cycle: purchases
 -- (negative) and payments (positive). A payment split across cycles has one

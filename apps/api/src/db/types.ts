@@ -63,6 +63,7 @@ export interface FinancialTransaction {
   created_at: Generated<Timestamp>;
   created_by: string | null;
   description: string;
+  edited_at: Timestamp | null;
   effective_date: string;
   id: string;
   idempotency_key: string;
