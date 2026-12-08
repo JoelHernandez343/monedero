@@ -197,6 +197,34 @@ export function refund(catalog: Catalog, m: Common & { amountAtoms: bigint; to: 
   };
 }
 
+/**
+ * A gain (e.g. the yield of the debit account) or a loss that is not spending.
+ * A gain is income of the "other" kind; a loss is an expense in the adjustments category.
+ */
+export function adjustment(catalog: Catalog, m: Common & { gainAtoms: bigint; to: Choice }): PostTransactionInput {
+  if (m.gainAtoms === 0n) throw new Error('The amount must not be zero');
+  if (m.gainAtoms > 0n) {
+    const other = catalog.ledgerAccounts.find((a) => a.code === 'income:other');
+    if (!other) throw new Error('The API has no income:other account (see db/seed.sql)');
+    return {
+      ...header('YIELD', m, 'Gain'),
+      entries: [
+        { ledgerAccountId: m.to.ledgerAccountId, amountAtoms: atoms(m.gainAtoms) },
+        { ledgerAccountId: other.id, amountAtoms: atoms(-m.gainAtoms) },
+      ],
+    };
+  }
+  const category = catalog.categories.find((c) => c.code === 'ADJUSTMENT');
+  if (!category) throw new Error('The API has no ADJUSTMENT category (see db/seed.sql)');
+  return {
+    ...header('CASH_EXPENSE', m, 'Adjustment'),
+    entries: [
+      { ledgerAccountId: expenseAccount(catalog), amountAtoms: atoms(-m.gainAtoms), categoryId: category.id },
+      { ledgerAccountId: m.to.ledgerAccountId, amountAtoms: atoms(m.gainAtoms) },
+    ],
+  };
+}
+
 export const record = (request: PostTransactionInput) => api.postTransaction(request);
 
 // --- Corrections -------------------------------------------------------------------------

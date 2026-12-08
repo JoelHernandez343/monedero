@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { Box, Text, render, useApp, useInput } from 'ink';
 import { apiUrl } from '../api.ts';
+import { FortnightWizard } from './fortnight.tsx';
 import { CaptureContext } from './hooks.ts';
 import {
   ChargeDueForm, EnvelopeForm, ExpenseForm, FixedChargeForm, IncomeForm, MsiForm, PaymentForm, RefundForm, ReimbursementForm,
@@ -17,6 +18,7 @@ const MENU: Entry[] = [
   { label: 'Monthly spending', hint: 'By category; ←→ changes the month', render: () => <SpendingView /> },
   { label: 'MSI and fixed charges', hint: 'Active MSI, their history, and fixed charges', render: () => <SchedulesView /> },
   { label: 'Transactions', hint: 'Every transaction, newest first', render: () => <TransactionsView /> },
+  { label: 'Start a fortnight', hint: 'What is pending, then the deposit, gains, and what to set aside', form: true, render: (done) => <FortnightWizard onDone={done} /> },
   { label: 'Record an expense', hint: 'Paid with a card or cash; part or all may be owed to you', form: true, render: (done) => <ExpenseForm onDone={done} /> },
   { label: 'Record income', hint: 'E.g. the fortnight\'s salary', form: true, render: (done) => <IncomeForm onDone={done} /> },
   { label: 'Pay a card', hint: 'A payment applied to one statement', form: true, render: (done) => <PaymentForm onDone={done} /> },

@@ -10,7 +10,7 @@ describe('interactive menu', () => {
     const { lastFrame, unmount } = render(<App />);
     const frame = lastFrame()!;
     for (const label of [
-      'Balances', 'Cards', 'Monthly spending', 'MSI and fixed charges', 'Transactions',
+      'Balances', 'Cards', 'Monthly spending', 'MSI and fixed charges', 'Transactions', 'Start a fortnight',
       'Record an expense', 'Record income', 'Pay a card', 'Move between envelopes', 'Someone pays you back', 'Record a refund',
     ]) {
       expect(frame).toContain(label);

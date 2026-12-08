@@ -6,7 +6,7 @@ import { api, type TransactionDetail } from '../api.ts';
 import { addDays, today } from '../dates.ts';
 import { formatAtoms, parseAmountToAtoms } from '../money.ts';
 import {
-  type Catalog, type Choice, cardPayment, cards, cashAccounts, corrected, cycleToPay, fixedCharge, msiPurchase, openFixedCharges,
+  type Catalog, type Choice, adjustment, cardPayment, cards, cashAccounts, corrected, cycleToPay, fixedCharge, msiPurchase, openFixedCharges,
   scheduleAccounts, suggestFixedCharge, envelopeMove, envelopes, expense,
   expenseCategories, income, incomeSources, loadCatalog, paymentSources, receivables, record, refund, reimbursement,
 } from '../movements.ts';
@@ -49,9 +49,11 @@ const cashField = (name: string, label: string, choices: Choice[]): Field[] =>
   choices.length > 1 ? [{ name, label, kind: 'select', options: accountOptions(choices) }] : [];
 
 /** Loads the catalog, keeps the values and one idempotency key per form, and records. */
-function MovementForm({ title, onDone, onValues, initial = {}, fields, build }: {
+function MovementForm({ title, onDone, onValues, initial = {}, skipWhenEmpty = false, fields, build }: {
   title: string;
   onDone: Done;
+  /** In a guided flow: saving with no amount skips the step. */
+  skipWhenEmpty?: boolean;
   /** Told about every change, for forms that load data from what was chosen. */
   onValues?: (values: Values) => void;
   initial?: Values;
@@ -73,6 +75,7 @@ function MovementForm({ title, onDone, onValues, initial = {}, fields, build }: 
       onChange={(next) => { setValues(next); onValues?.(next); }}
       onDone={onDone}
       onSubmit={async () => {
+        if (skipWhenEmpty && !values.amount?.trim()) return 'Skipped';
         const request = { ...build(data, values), idempotencyKey: key };
         const result = await record(request);
         const amountAtoms = request.entries.filter((e) => BigInt(e.amountAtoms) > 0n).reduce((sum, e) => sum + BigInt(e.amountAtoms), 0n);
@@ -133,11 +136,16 @@ export function ExpenseForm({ onDone }: { onDone: Done }) {
   );
 }
 
-export function IncomeForm({ onDone }: { onDone: Done }) {
+/** Props of a movement form inside a guided flow. */
+interface StepProps { onDone: Done; initial?: Values; skipWhenEmpty?: boolean; title?: string }
+
+export function IncomeForm({ onDone, initial, skipWhenEmpty, title = 'RECORD INCOME' }: StepProps) {
   return (
     <MovementForm
-      title="RECORD INCOME"
+      title={title}
       onDone={onDone}
+      {...(initial ? { initial } : {})}
+      skipWhenEmpty={skipWhenEmpty ?? false}
       fields={(catalog) => [
         { name: 'amount', label: 'Amount', kind: 'amount' },
         ...cashField('to', 'Into', cashAccounts(catalog)),
@@ -191,19 +199,21 @@ export function PaymentForm({ onDone }: { onDone: Done }) {
   );
 }
 
-export function EnvelopeForm({ onDone }: { onDone: Done }) {
+export function EnvelopeForm({ onDone, initial, skipWhenEmpty, title = 'MOVE BETWEEN ENVELOPES' }: StepProps) {
   const own = (catalog: Catalog, values: Values) => envelopes(catalog, pickChoice(cashAccounts(catalog), values.account)?.financialAccountId);
   return (
     <MovementForm
-      title="MOVE BETWEEN ENVELOPES"
+      title={title}
       onDone={onDone}
+      {...(initial ? { initial } : {})}
+      skipWhenEmpty={skipWhenEmpty ?? false}
       fields={(catalog, values) => {
         const choices = own(catalog, values);
         return [
+          { name: 'amount', label: 'Amount', kind: 'amount' },
           ...cashField('account', 'Account', cashAccounts(catalog)),
           { name: 'from', label: 'From', kind: 'select', options: accountOptions(choices) },
           { name: 'to', label: 'To', kind: 'select', options: accountOptions([...choices.slice(1), ...choices.slice(0, 1)]) },
-          { name: 'amount', label: 'Amount', kind: 'amount' },
           DESCRIPTION,
           DATE,
         ];
@@ -217,6 +227,30 @@ export function EnvelopeForm({ onDone }: { onDone: Done }) {
           to: pickChoice([...choices.slice(1), ...choices.slice(0, 1)], values.to)!,
         });
       }}
+    />
+  );
+}
+
+/** A gain (e.g. the debit account's yield) or a loss that is not spending. */
+export function AdjustmentForm({ onDone, initial, skipWhenEmpty, title = 'RECORD A GAIN OR AN ADJUSTMENT' }: StepProps) {
+  return (
+    <MovementForm
+      title={title}
+      onDone={onDone}
+      {...(initial ? { initial } : {})}
+      skipWhenEmpty={skipWhenEmpty ?? false}
+      fields={(catalog) => [
+        { name: 'amount', label: 'Amount', kind: 'amount' },
+        { name: 'kind', label: 'Kind', kind: 'select', options: [{ id: 'gain', label: 'gain (e.g. yield)' }, { id: 'loss', label: 'loss or adjustment' }] },
+        ...cashField('to', 'Account', cashAccounts(catalog)),
+        DESCRIPTION,
+        DATE,
+      ]}
+      build={(catalog, values) => adjustment(catalog, {
+        ...common(values),
+        gainAtoms: (values.kind ?? 'gain') === 'gain' ? amount(values) : -amount(values),
+        to: pickChoice(cashAccounts(catalog), values.to)!,
+      })}
     />
   );
 }

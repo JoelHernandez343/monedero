@@ -21,6 +21,8 @@ Usage:
   monedero envelope move           Move money between envelopes (set aside, take out)
   monedero reimbursement add       Someone pays you back
   monedero refund add              Money returned for a purchase
+  monedero adjustment add          A gain (e.g. a yield) or a loss that is not spending
+  monedero fortnight status        What is pending when a fortnight starts
   monedero migrate <step>          Spreadsheet migration: import, compare, export
 
   monedero <command> --help        Options of a command
@@ -46,6 +48,8 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
   reimbursement: async () => (await import('./commands/reimbursement.ts')).reimbursement,
   refund: async () => (await import('./commands/refund.ts')).refund,
   msi: async () => (await import('./commands/msi.ts')).msi,
+  adjustment: async () => (await import('./commands/adjustment.ts')).adjustment,
+  fortnight: async () => (await import('./commands/fortnight.tsx')).fortnight,
   fixed: async () => (await import('./commands/msi.ts')).fixed,
   migrate: async () => (await import('./commands/migrate/index.ts')).migrate,
 };

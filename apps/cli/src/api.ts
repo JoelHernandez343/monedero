@@ -9,7 +9,7 @@ import {
 } from '@monedero/contract';
 
 export type {
-  Account, Balance, Card, CardCycle, ChargeDueResult, Occurrence, CashReportRow, Category, DebtReportRow, Envelope, LedgerAccount, Party, ScheduleSummary,
+  Account, Balance, Card, CardCycle, ChargeDueResult, Occurrence, PendingReport, CashReportRow, Category, DebtReportRow, Envelope, LedgerAccount, Party, ScheduleSummary,
   Spending, TransactionDetail, TransactionSummary,
 } from '@monedero/contract';
 
@@ -70,6 +70,7 @@ export const api = {
   balances: (asOf?: string) => call('GET', `/balances${query({ asOf })}`, responses.balance.array()),
   spending: (month: string) => call('GET', `/spending${query({ month })}`, responses.spending.array()),
   cashReport: () => call('GET', '/reports/cash', responses.cashReportRow.array()),
+  pending: (asOf: string, days?: number) => call('GET', `/reports/pending${query({ asOf, days })}`, responses.pendingReport),
   debtReport: () => call('GET', '/reports/debt', responses.debtReportRow.array()),
 
   createCard: (body: CreateCardInput) => call('POST', '/accounts', responses.cardCreated, body),
