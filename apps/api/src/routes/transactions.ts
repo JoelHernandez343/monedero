@@ -16,7 +16,7 @@ export function transactionRoutes(db: Database, workspaceId: string): Hono {
 
   // Newest first; `amount_atoms` is the sum of the debit lines (the size of the movement).
   app.get('/transactions', zValidator('query', requests.listTransactions), async (c) => {
-    const { from, to, limit, type } = c.req.valid('query');
+    const { from, to, limit, offset, type } = c.req.valid('query');
     let query = db
       .selectFrom('financial_transaction as t')
       .innerJoin('ledger_entry as e', 'e.transaction_id', 't.id')
@@ -28,7 +28,8 @@ export function transactionRoutes(db: Database, workspaceId: string): Hono {
       .groupBy(['t.id', 't.transaction_type', 't.effective_date', 't.description', 't.idempotency_key'])
       .orderBy('t.effective_date', 'desc')
       .orderBy('t.id', 'desc')
-      .limit(limit);
+      .limit(limit)
+      .offset(offset);
     if (from) query = query.where('t.effective_date', '>=', from);
     if (to) query = query.where('t.effective_date', '<=', to);
     if (type) query = query.where('t.transaction_type', '=', type);

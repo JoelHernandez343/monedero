@@ -92,12 +92,13 @@ async function attemptPost(
     }
   }
 
-  // A charge to a card without a cycle goes to the cycle of its date. Payments and
-  // other credits to the card keep what they were sent: a payment made on the 10th
-  // usually pays the previous cycle, not the one containing the 10th.
+  // A charge or a refund to a card without a cycle goes to the cycle of its date.
+  // Payments keep what they were sent: a payment made on the 10th usually pays
+  // the previous cycle, not the one containing the 10th.
+  const dated = (entry: (typeof input.entries)[number]) => entry.amountAtoms < 0n || input.type === 'REFUND';
   const entries = await Promise.all(input.entries.map(async (entry) => {
     const account = accounts.find((row) => row.id === entry.ledgerAccountId)!;
-    if (entry.cardCycleId || account.role !== 'CARD_LIABILITY' || entry.amountAtoms >= 0n || !account.financial_account_id) return entry;
+    if (entry.cardCycleId || account.role !== 'CARD_LIABILITY' || !dated(entry) || !account.financial_account_id) return entry;
     return { ...entry, cardCycleId: await cycleFor(db, workspaceId, account.financial_account_id, input.effectiveDate) };
   }));
 

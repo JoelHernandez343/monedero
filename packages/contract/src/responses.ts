@@ -17,6 +17,8 @@ export const ledgerAccount = z.object({
   normal_balance: z.string(),
   allows_direct_posting: z.boolean(),
   financial_account_id: nullable(id),
+  /** The person or institution a receivable or payable is with. */
+  party_id: nullable(id),
 });
 
 export const party = z.object({ id, kind: z.string(), display_name: z.string() });

@@ -25,9 +25,9 @@ export const updateCycle = z
   .refine((changes) => Object.values(changes).some((value) => value !== undefined), 'Send at least one date to change');
 
 /**
- * A ledger line. On a card's liability account, a charge (negative amount)
- * without cardCycleId goes to the cycle of the transaction's date, created from
- * the card's closing day if needed; payments must say which cycle they pay.
+ * A ledger line. On a card's liability account, a charge (negative amount) or a
+ * refund without cardCycleId goes to the cycle of the transaction's date, created
+ * from the card's closing day if needed; payments must say which cycle they pay.
  */
 export const entry = z.object({
   ledgerAccountId: id,
@@ -54,6 +54,8 @@ export const listTransactions = z.object({
   from: isoDate.optional(),
   to: isoDate.optional(),
   limit: z.coerce.number().int().min(1).max(10_000).default(50),
+  /** Rows to skip, for paging: newest first, so offset 24 is the second page of 24. */
+  offset: z.coerce.number().int().min(0).default(0),
   type: transactionType.optional(),
 });
 

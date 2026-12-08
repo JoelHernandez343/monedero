@@ -177,6 +177,20 @@ describe('accounts, cycles, and schedules', () => {
     );
   });
 
+  test('puts a card refund in the cycle of its date', async () => {
+    const { status } = await post({
+      type: 'REFUND', effectiveDate: '2027-01-25', description: 'Devolución', idempotencyKey: 'e2e:refund',
+      entries: [
+        { ledgerAccountId: ACCOUNT.card, amountAtoms: mxn(30) },
+        { ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(-30), categoryId: CATEGORY.groceries },
+      ],
+    });
+    assert.equal(status, 201);
+    const cycles = (await request('GET', `/cards/${CARD_ACCOUNT}/cycles`)).body;
+    const cycle = cycles.find((c: { closes_on: string }) => c.closes_on === '2027-02-05');
+    assert.equal(cycle.pending_atoms, mxn(170)); // 100 + 100 charged, 30 refunded
+  });
+
   test('creates a one-month cycle after a gap', async () => {
     const { status } = await post({
       type: 'PURCHASE', effectiveDate: '2027-06-10', description: 'Súper', idempotencyKey: 'e2e:after-gap',
@@ -278,6 +292,21 @@ describe('contract', () => {
 });
 
 describe('ledger rules', () => {
+  test('pages transactions newest first', async () => {
+    const first = (await request('GET', '/transactions?limit=2')).body;
+    const second = (await request('GET', '/transactions?limit=2&offset=2')).body;
+    assert.equal(first.length, 2);
+    assert.equal(second.length, 2);
+    assert.ok(second[0].effective_date <= first[1].effective_date);
+    assert.ok(!second.some((row: { id: string }) => first.some((other: { id: string }) => other.id === row.id)));
+  });
+
+  test('says whose a receivable is', async () => {
+    const accounts = (await request('GET', '/ledger-accounts')).body;
+    const sam = accounts.find((a: { code: string }) => a.code === 'asset:receivable:sam');
+    assert.equal(sam.party_id, '00000000-0000-7000-8000-000000000102');
+  });
+
   test('rejects an unbalanced transaction', async () => {
     const { status, body } = await post({
       type: 'CASH_EXPENSE', effectiveDate: '2026-11-12', description: 'Café', idempotencyKey: 'e2e:unbalanced',
