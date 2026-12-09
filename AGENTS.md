@@ -39,6 +39,15 @@ Single tests:
 ## Code style
 
 - Code and comments in English.
+- Prefer simple, readable code over clever or overly dense expressions: favor clear names,
+  flat control flow with early returns, and small focused functions over long one-liners,
+  nested ternaries, or premature abstractions. Readability wins when functional style
+  would make the code harder to follow.
+- Avoid `as <Type>` type assertions (`as const` is fine) and non-null assertions (`!`).
+  Prefer narrowing and type guards, `satisfies`, explicit annotations/generics, or Zod
+  validation at external boundaries. If an assertion is unavoidable (e.g.
+  `Object.fromEntries` or incomplete third-party types), isolate it in a small helper and
+  document why it is safe.
 - Functional style where possible: pure functions, expressions, and transformations over
   loops with mutable state, unless it costs meaningful performance.
 - Prefer `const`. Use `let` only when it is reasonably necessary and the functional
