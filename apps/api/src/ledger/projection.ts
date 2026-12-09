@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
-import { addDays } from '../dates.ts';
+import { addDays, dayOfMonth } from '../dates.ts';
+import { budgetRules, monthlySpending, monthOf, monthsBetween, ruleFor } from './budget.ts';
 import { type CycleTerms, newCycleDates } from './card-cycles.ts';
 import { activeRules, occurrenceQuery, recurringDates } from './schedules.ts';
 
@@ -40,6 +41,13 @@ const RECEIVED_WITHIN_DAYS = 5;
 const DEFAULT_DAYS = 31;
 
 const sum = (values: readonly bigint[]) => values.reduce((total, value) => total + value, 0n);
+const atLeastZero = (value: bigint) => (value > 0n ? value : 0n);
+
+/** A statement is paid the day before it is due, or now if that day has passed. */
+const payOn = (cycle: { due_on: string }, asOf: string) => {
+  const dayBefore = addDays(cycle.due_on, -1);
+  return dayBefore > asOf ? dayBefore : asOf;
+};
 const daysBetween = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000;
 
 /**
@@ -59,11 +67,13 @@ function cycleBook(known: ProjectedCycle[], cards: Map<string, { name: string; t
     return created;
   };
   const all = () => [...byCard.values()].flat();
-  return { place, all };
+  const cardIds = () => [...cards.keys()];
+  const closingDayOf = (accountId: string) => cards.get(accountId)?.terms?.closingDay;
+  return { place, all, cardIds, closingDayOf };
 }
 
 export async function projection(db: Database, workspaceId: string, asOf: string, requestedUntil?: string) {
-  const [stored, rules, cards, cycles, available, salaryDates] = await Promise.all([
+  const [stored, rules, cards, cycles, available, salaryDates, budgets] = await Promise.all([
     occurrenceQuery(db, workspaceId).where('o.state', '=', 'SCHEDULED').where('s.status', '=', 'ACTIVE').execute(),
     activeRules(db, workspaceId),
     db.selectFrom('financial_account')
@@ -82,6 +92,7 @@ export async function projection(db: Database, workspaceId: string, asOf: string
       .execute(),
     availableOn(db, workspaceId, asOf),
     salaryDeposits(db, workspaceId),
+    budgetRules(db, workspaceId),
   ]);
 
   const book = cycleBook(
@@ -130,6 +141,16 @@ export async function projection(db: Database, workspaceId: string, asOf: string
     return { ...item, closesOn: cycle?.closes_on ?? null };
   });
 
+  // Every card has a statement closing each month, so the budget knows when the
+  // month's last one is paid.
+  const months = monthsBetween(monthOf(asOf), monthOf(until));
+  for (const month of months) {
+    for (const accountId of book.cardIds()) {
+      const closingDay = book.closingDayOf(accountId);
+      if (closingDay) book.place(accountId, dayOfMonth(`${month}-01`, closingDay));
+    }
+  }
+
   const statements = book.all()
     .filter((cycle) => cycle.due_on >= asOf)
     .map((cycle) => {
@@ -141,11 +162,12 @@ export async function projection(db: Database, workspaceId: string, asOf: string
     .filter((cycle) => cycle.total !== 0n && cycle.closes_on <= until)
     .toSorted((a, b) => a.due_on.localeCompare(b.due_on) || a.card.localeCompare(b.card));
 
+  const budget = await budgetMonths({ db, workspaceId, asOf, months, rules: budgets, placed, cycles: book.all() });
   const fortnights = fortnightsOf({
-    asOf, until, available, placed, statements,
+    asOf, until, available, placed, statements, budget,
     currentStart: salaryDates.filter((date) => date <= asOf).at(-1) ?? asOf,
   });
-  return { asOf, until, statements, items: placed, fortnights };
+  return { asOf, until, statements, items: placed, budget, fortnights };
 }
 
 /** Until the statement of the last MSI installment is due, or a month ahead without installments. */
@@ -161,6 +183,54 @@ function defaultUntil(
   return due > fallback ? due : fallback;
 }
 
+export interface ProjectedBudget {
+  month: string;
+  target: bigint;
+  spent: bigint;
+  remaining: bigint;
+  total: bigint;
+  alert: bigint;
+  paysOn: string;
+}
+
+/**
+ * Each budget month from the current one: the discretionary spending recorded,
+ * what is left of it (discarded once the month is over), and the month's total
+ * with everything still to come, the remaining budget included. The remaining
+ * budget is paid with the month's last statement.
+ */
+async function budgetMonths(input: {
+  db: Database;
+  workspaceId: string;
+  asOf: string;
+  months: string[];
+  rules: Awaited<ReturnType<typeof budgetRules>>;
+  placed: (ProjectedItem & { closesOn: string | null })[];
+  cycles: ProjectedCycle[];
+}): Promise<ProjectedBudget[]> {
+  const { db, workspaceId, asOf, months, rules, placed, cycles } = input;
+  const first = months[0];
+  const last = months.at(-1);
+  if (rules.length === 0 || !first || !last) return [];
+  const spending = await monthlySpending(db, workspaceId, first, last);
+  return months.flatMap((month) => {
+    const rule = ruleFor(rules, month);
+    if (!rule) return [];
+    const spent = spending.get(month) ?? { discretionary: 0n, total: 0n };
+    const remaining = atLeastZero(rule.discretionary - spent.discretionary);
+    const lastPayment = cycles.filter((c) => monthOf(c.closes_on) === month).map((c) => payOn(c, asOf)).toSorted().at(-1);
+    const endOfMonth = dayOfMonth(`${month}-01`, 31);
+    const inMonth = (item: ProjectedItem & { closesOn: string | null }) =>
+      item.kind !== 'INCOME' && monthOf(item.closesOn ?? item.date) === month && (item.closesOn !== null || !item.onCard);
+    const coming = sum(placed.filter(inMonth).map((item) => item.atoms));
+    return [{
+      month, target: rule.discretionary, spent: spent.discretionary, remaining,
+      total: spent.total + coming + remaining, alert: rule.alert,
+      paysOn: lastPayment ?? (endOfMonth > asOf ? endOfMonth : asOf),
+    }];
+  });
+}
+
 interface FortnightInput {
   asOf: string;
   until: string;
@@ -168,6 +238,7 @@ interface FortnightInput {
   available: bigint;
   placed: (ProjectedItem & { closesOn: string | null })[];
   statements: (ProjectedCycle & { total: bigint })[];
+  budget: ProjectedBudget[];
 }
 
 /**
@@ -175,7 +246,7 @@ interface FortnightInput {
  * salary after it. A statement is paid in the fortnight holding the day before it
  * is due, or now if that day has passed.
  */
-function fortnightsOf({ asOf, until, currentStart, available, placed, statements }: FortnightInput) {
+function fortnightsOf({ asOf, until, currentStart, available, placed, statements, budget }: FortnightInput) {
   const expectedStarts = placed.filter((item) => item.kind === 'INCOME' && item.date > asOf).map((item) => item.date);
   const starts = [currentStart, ...new Set(expectedStarts)];
   const ranges = starts.map((startsOn, i) => {
@@ -183,20 +254,18 @@ function fortnightsOf({ asOf, until, currentStart, available, placed, statements
     return { startsOn, endsOn: next ? addDays(next, -1) : until, projected: i > 0 };
   });
 
-  const payOn = (cycle: { due_on: string }) => {
-    const dayBefore = addDays(cycle.due_on, -1);
-    return dayBefore > asOf ? dayBefore : asOf;
-  };
   const inRange = (date: string, range: { startsOn: string; endsOn: string }) => range.startsOn <= date && date <= range.endsOn;
 
   return ranges.reduce<{ opening: bigint; rows: FortnightRow[] }>((acc, range) => {
     const fromNow = (date: string) => date >= asOf && inRange(date, range);
     const income = sum(placed.filter((item) => item.kind === 'INCOME' && fromNow(item.date)).map((item) => item.atoms));
-    const payments = statements.filter((cycle) => cycle.total > 0n && inRange(payOn(cycle), range));
+    const payments = statements.filter((cycle) => cycle.total > 0n && inRange(payOn(cycle, asOf), range));
     const paid = sum(payments.map((cycle) => cycle.total));
     const fixed = sum(placed.filter((item) => item.kind === 'FIXED' && !item.onCard && fromNow(item.date)).map((item) => item.atoms));
-    const left = acc.opening + income - paid - fixed;
-    const row = { ...range, opening: acc.opening, income, payments, paid, fixed, left };
+    const budgeted = budget.filter((month) => month.remaining > 0n && inRange(month.paysOn, range));
+    const budgetPaid = sum(budgeted.map((month) => month.remaining));
+    const left = acc.opening + income - paid - fixed - budgetPaid;
+    const row = { ...range, opening: acc.opening, income, payments, paid, fixed, budgeted, budgetPaid, left };
     return { opening: left, rows: [...acc.rows, row] };
   }, { opening: available, rows: [] }).rows;
 }
@@ -210,6 +279,8 @@ export interface FortnightRow {
   payments: (ProjectedCycle & { total: bigint })[];
   paid: bigint;
   fixed: bigint;
+  budgeted: ProjectedBudget[];
+  budgetPaid: bigint;
   left: bigint;
 }
 

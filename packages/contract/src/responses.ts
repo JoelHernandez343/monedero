@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { atomsText, id, isoDate } from './primitives.ts';
+import { atomsText, id, isoDate, month } from './primitives.ts';
 
 // Response bodies. The API types what it returns with z.input; clients parse with
 // the schema, so a change on one side fails the other side's typecheck or tests.
@@ -236,6 +236,27 @@ export const debtReportRow = z.object({
   pending: atomsText,
 });
 
+export const budget = z.object({ id, starts_on: month, discretionary_atoms: atomsText, alert_atoms: atomsText });
+export const budgetSet = z.object({ budgetId: id, created: z.boolean() });
+
+/**
+ * A month of the budget: the statements that close in it and the cash spent in
+ * it. In a projection, the total adds what is still to come, the remaining
+ * budget included.
+ */
+export const budgetMonth = z.object({
+  month,
+  discretionary_target_atoms: atomsText,
+  discretionary_spent_atoms: atomsText,
+  /** What is left to spend; it is discarded once the month is over. */
+  remaining_atoms: atomsText,
+  total_atoms: atomsText,
+  alert_atoms: atomsText,
+  over_alert: z.boolean(),
+  /** In a projection: when the remaining budget is paid, with the month's last statement. */
+  pays_on: nullable(isoDate),
+});
+
 /**
  * What is coming, computed from pending MSI installments, fixed charges, and
  * expected income; nothing of it is recorded.
@@ -274,6 +295,8 @@ export const projection = z.object({
    * Fortnights from the current one: each starts with a salary (received or
    * expected) and pays the statements due right after it.
    */
+  /** Each budget month from the current one: what was spent, what is left, and the projected total. */
+  budgets: z.array(budgetMonth),
   fortnights: z.array(z.object({
     starts_on: isoDate,
     ends_on: isoDate,
@@ -283,6 +306,9 @@ export const projection = z.object({
     income_atoms: atomsText,
     card_payments: z.array(z.object({ card: z.string(), closes_on: isoDate, due_on: isoDate, atoms: atomsText })),
     card_payments_atoms: atomsText,
+    /** The remaining budget of each month paid in the fortnight. */
+    budget: z.array(z.object({ month, atoms: atomsText })),
+    budget_atoms: atomsText,
     /** Fixed charges paid from cash in the fortnight. */
     fixed_atoms: atomsText,
     left_atoms: atomsText,
@@ -300,6 +326,8 @@ export type Card = z.infer<typeof card>;
 export type Occurrence = z.infer<typeof scheduledOccurrence>;
 export type ChargeDueResult = z.infer<typeof chargeDueResult>;
 export type Projection = z.infer<typeof projection>;
+export type BudgetMonth = z.infer<typeof budgetMonth>;
+export type Budget = z.infer<typeof budget>;
 export type PendingReport = z.infer<typeof pendingReport>;
 export type TransactionSummary = z.infer<typeof transactionSummary>;
 export type TransactionDetail = z.infer<typeof transactionDetail>;

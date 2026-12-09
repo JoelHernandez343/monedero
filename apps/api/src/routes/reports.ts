@@ -4,9 +4,23 @@ import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
 import { addDays } from '../dates.ts';
 import { type Body, money, validator } from '../http.ts';
+import { retryOnConflict } from '../db/writes.ts';
+import { budgetReport, budgetRules, monthOf, setBudget } from '../ledger/budget.ts';
 import { type CycleTotals, cycleTotals, subtotals } from '../ledger/cycle-totals.ts';
 import { projection } from '../ledger/projection.ts';
 import { occurrenceBody, occurrenceQuery, toConfirm } from '../ledger/schedules.ts';
+
+/** A budget month as the contract sends it. */
+const budgetMonthBody = (b: { month: string; target: bigint; spent: bigint; remaining: bigint; total: bigint; alert: bigint; paysOn: string | null }) => ({
+  month: b.month,
+  discretionary_target_atoms: money(b.target),
+  discretionary_spent_atoms: money(b.spent),
+  remaining_atoms: money(b.remaining),
+  total_atoms: money(b.total),
+  alert_atoms: money(b.alert),
+  over_alert: b.total > b.alert,
+  pays_on: b.paysOn,
+});
 
 /** A cycle with nothing recorded. */
 const emptyCycle: CycleTotals = { monthly_spending: 0n, transport: 0n, food: 0n, deferred: 0n, fixed: 0n, external: 0n, prepaid: 0n, payments: 0n };
@@ -156,6 +170,25 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
     } satisfies Body<typeof responses.pendingReport>);
   });
 
+  // The budget from a month on; the same month again changes it.
+  app.post('/budgets', validator('json', requests.setBudget), async (c) => retryOnConflict(async () => {
+    const result = await setBudget(db, workspaceId, c.req.valid('json'));
+    return c.json(result satisfies Body<typeof responses.budgetSet>, result.created ? 201 : 200);
+  }));
+
+  app.get('/budgets', async (c) => {
+    const rules = await budgetRules(db, workspaceId);
+    return c.json(rules.map((rule) => ({
+      id: rule.id, starts_on: monthOf(rule.startsOn), discretionary_atoms: money(rule.discretionary), alert_atoms: money(rule.alert),
+    })) satisfies Body<typeof responses.budget>[]);
+  });
+
+  // Use case 3: did I go over the budget? Recorded spending only, month by month.
+  app.get('/reports/budget', validator('query', requests.budgetReportQuery), async (c) => {
+    const { from, to } = c.req.valid('query');
+    return c.json((await budgetReport(db, workspaceId, from, to)).map(budgetMonthBody) satisfies Body<typeof responses.budgetMonth>[]);
+  });
+
   // What is coming: statements to pay, projected movements, and fortnights.
   app.get('/reports/projection', validator('query', requests.projectionQuery), async (c) => {
     const { asOf, until } = c.req.valid('query');
@@ -177,8 +210,12 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
         starts_on: f.startsOn, ends_on: f.endsOn, projected: f.projected,
         opening_atoms: money(f.opening), income_atoms: money(f.income),
         card_payments: f.payments.map((cycle) => ({ card: cycle.card, closes_on: cycle.closes_on, due_on: cycle.due_on, atoms: money(cycle.total) })),
-        card_payments_atoms: money(f.paid), fixed_atoms: money(f.fixed), left_atoms: money(f.left),
+        card_payments_atoms: money(f.paid),
+        budget: f.budgeted.map((b) => ({ month: b.month, atoms: money(b.remaining) })),
+        budget_atoms: money(f.budgetPaid),
+        fixed_atoms: money(f.fixed), left_atoms: money(f.left),
       })),
+      budgets: result.budget.map(budgetMonthBody),
     } satisfies Body<typeof responses.projection>);
   });
 

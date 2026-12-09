@@ -668,7 +668,7 @@ describe('projection', () => {
     const paidIn = (closesOn: string) => body.fortnights.find((f) => f.card_payments.some((p) => p.closes_on === closesOn))?.starts_on;
     assert.deepEqual([paidIn('2027-07-05'), paidIn('2027-08-05')], ['2027-07-15', '2027-08-15']);
     body.fortnights.forEach((f, i) => {
-      assert.equal(BigInt(f.left_atoms), BigInt(f.opening_atoms) + BigInt(f.income_atoms) - BigInt(f.card_payments_atoms) - BigInt(f.fixed_atoms));
+      assert.equal(BigInt(f.left_atoms), BigInt(f.opening_atoms) + BigInt(f.income_atoms) - BigInt(f.card_payments_atoms) - BigInt(f.fixed_atoms) - BigInt(f.budget_atoms));
       if (i > 0) assert.equal(f.opening_atoms, body.fortnights[i - 1]?.left_atoms);
     });
     assert.deepEqual(body.fortnights.slice(1).map((f) => f.income_atoms), [mxn(10_000), mxn(10_000), mxn(10_000), mxn(10_000)]);
@@ -791,5 +791,49 @@ describe('bad requests', () => {
     await card('Alias One', [{ alias: 'the one', sourceSystem: 'bank' }]);
     const other = await card('Alias Two', []);
     assert.match(await rejected('PATCH', `/accounts/${other.body.financialAccountId}`, { addAliases: [{ alias: 'the one', sourceSystem: 'bank' }] }, 409, 'DUPLICATE_ALIAS'), /the one/);
+  });
+});
+
+describe('budget', () => {
+  test('counts discretionary spending by the month statements close, and cash by its date', async () => {
+    const set = await request('POST', '/budgets', { startsOn: '2027-07', discretionaryAtoms: mxn(1_000), alertAtoms: mxn(100_000) });
+    assert.equal(set.status, 201);
+    // Bought July 20: on the statement closing August 5, so it is August's spending.
+    assert.equal((await post({
+      type: 'PURCHASE', effectiveDate: '2027-07-20', description: 'Dinner', idempotencyKey: 'e2e:budget-card',
+      entries: [{ ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(300) }, { ledgerAccountId: ACCOUNT.card, amountAtoms: mxn(-300) }],
+    })).status, 201);
+    assert.equal((await post({
+      type: 'CASH_EXPENSE', effectiveDate: '2027-08-10', description: 'Market', idempotencyKey: 'e2e:budget-cash',
+      entries: [{ ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(100) }, { ledgerAccountId: ACCOUNT.available, amountAtoms: mxn(-100) }],
+    })).status, 201);
+
+    const { status, body } = await request('GET', '/reports/budget?from=2027-08&to=2027-08');
+    assert.equal(status, 200);
+    const [august] = responses.budgetMonth.array().parse(body);
+    assert.deepEqual([august?.discretionary_spent_atoms, august?.remaining_atoms], [mxn(400), mxn(600)]);
+    // Fixed charges are not discretionary, but count in the month's total.
+    assert.ok(BigInt(august?.total_atoms ?? 0) >= BigInt(mxn(400)));
+  });
+
+  test('pays what is left of the budget in a fortnight of the projection, and warns past the alert', async () => {
+    const projection = responses.projection.parse((await request('GET', '/reports/projection?asOf=2027-08-01&until=2027-09-30')).body);
+    const august = projection.budgets.find((b) => b.month === '2027-08');
+    assert.equal(august?.remaining_atoms, mxn(600));
+    assert.equal(august?.over_alert, false);
+    const paidIn = projection.fortnights.find((f) => f.budget.some((b) => b.month === '2027-08'));
+    assert.ok(paidIn && paidIn.starts_on <= (august?.pays_on ?? '') && (august?.pays_on ?? '') <= paidIn.ends_on);
+    assert.ok(BigInt(paidIn.budget_atoms) >= BigInt(mxn(600)));
+
+    // A new rule from August: a low alert, so August's total passes it; July keeps the first rule.
+    assert.equal((await request('POST', '/budgets', { startsOn: '2027-08', discretionaryAtoms: mxn(1_000), alertAtoms: mxn(1) })).status, 201);
+    const again = responses.projection.parse((await request('GET', '/reports/projection?asOf=2027-07-01&until=2027-09-30')).body);
+    assert.deepEqual(again.budgets.map((b) => [b.month, b.alert_atoms, b.over_alert]),
+      [['2027-07', mxn(100_000), false], ['2027-08', mxn(1), true], ['2027-09', mxn(1), true]]);
+
+    const changed = await request('POST', '/budgets', { startsOn: '2027-08', discretionaryAtoms: mxn(2_000), alertAtoms: mxn(1) });
+    assert.equal(changed.status, 200);
+    assert.deepEqual((await request('GET', '/budgets')).body.map((b: { starts_on: string; discretionary_atoms: string }) => [b.starts_on, b.discretionary_atoms]),
+      [['2027-07', mxn(1_000)], ['2027-08', mxn(2_000)]]);
   });
 });

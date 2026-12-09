@@ -361,3 +361,24 @@ create table schedule_occurrence (
   foreign key (workspace_id, fulfilled_transaction_id)
     references financial_transaction (workspace_id, id)
 );
+
+-- ---------------------------------------------------------------------------
+-- Budget
+-- ---------------------------------------------------------------------------
+
+-- How much may go each month to discretionary spending (not MSI, fixed charges,
+-- or what others owe), and the month's total that calls for attention. A month
+-- holds the statements that close in it and the cash spent in it. Each row
+-- applies from its month until the next row's.
+create table budget (
+  id uuid primary key,
+  workspace_id uuid not null references workspace (id),
+  -- The first day of the month it applies from.
+  starts_on date not null,
+  discretionary_atoms bigint not null check (discretionary_atoms > 0),
+  alert_atoms bigint not null check (alert_atoms > 0),
+  created_at timestamptz not null default current_timestamp,
+  unique (workspace_id, id),
+  unique (workspace_id, starts_on),
+  check (extract(day from starts_on) = 1)
+);

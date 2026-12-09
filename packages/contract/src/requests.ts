@@ -212,9 +212,23 @@ export const spendingQuery = z.object({ month });
 export const projectionQuery = z.object({ asOf: isoDate, until: isoDate.optional() });
 export const debtReportQuery = z.object({ from: isoDate.optional(), to: isoDate.optional() });
 
+/**
+ * The budget from a month on: discretionary spending (not MSI, fixed charges, or
+ * what others owe) and the month's total that calls for attention. Setting it
+ * again for the same month changes it.
+ */
+export const setBudget = z.object({
+  startsOn: month,
+  discretionaryAtoms: positiveAtoms,
+  alertAtoms: positiveAtoms,
+});
+/** Months to report, by the month statements close (and cash moves). */
+export const budgetReportQuery = z.object({ from: month, to: month }).refine((q) => q.from <= q.to, 'from must not be after to');
+
 export type CreateCardInput = z.input<typeof createCard>;
 export type CreateCycleInput = z.input<typeof createCycle>;
 export type ConfirmOccurrenceInput = z.input<typeof confirmOccurrence>;
+export type SetBudgetInput = z.input<typeof setBudget>;
 export type ConfirmOccurrence = z.output<typeof confirmOccurrence>;
 export type CancelPurchaseInput = z.input<typeof cancelPurchase>;
 export type CancelPurchase = z.output<typeof cancelPurchase>;

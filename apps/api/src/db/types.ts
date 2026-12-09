@@ -18,6 +18,15 @@ export interface AccountAlias {
   workspace_id: string;
 }
 
+export interface Budget {
+  alert_atoms: bigint;
+  created_at: Generated<Timestamp>;
+  discretionary_atoms: bigint;
+  id: string;
+  starts_on: string;
+  workspace_id: string;
+}
+
 export interface CardCycle {
   account_id: string;
   closes_on: string;
@@ -218,6 +227,7 @@ export interface WorkspaceMember {
 
 export interface DB {
   account_alias: AccountAlias;
+  budget: Budget;
   card_cycle: CardCycle;
   category: Category;
   category_tag: CategoryTag;
