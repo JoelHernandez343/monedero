@@ -19,21 +19,35 @@ const TAG_BUCKETS: [string, ChargeBucket][] = [
   ['FOOD', 'food'],
 ];
 
-export type CycleTotals = Record<ChargeBucket | 'prepaid' | 'payments', bigint>;
+/** A category with this tag is left out of the budget, e.g. imported adjustments. */
+export const NOT_BUDGETED = 'NOT_BUDGETED';
 
-const emptyTotals = (): CycleTotals => ({
+/**
+ * The columns of a cycle, plus what of them the budget leaves out (charges whose
+ * category is NOT_BUDGETED), in all and in the discretionary columns.
+ */
+export type CycleTotals = Record<ChargeBucket | 'prepaid' | 'payments' | 'unbudgeted' | 'unbudgeted_discretionary', bigint>;
+
+export const emptyTotals = (): CycleTotals => ({
   monthly_spending: 0n, transport: 0n, food: 0n, deferred: 0n, fixed: 0n, external: 0n, prepaid: 0n, payments: 0n,
+  unbudgeted: 0n, unbudgeted_discretionary: 0n,
 });
 
-/** The bucket of a line: a receivable is owed by someone else; otherwise its category's tags decide. */
-export async function bucketClassifier(db: Database, workspaceId: string) {
+/**
+ * Classifies lines by their category's tags: the bucket (a receivable is owed by
+ * someone else; otherwise the tags decide), and whether the budget counts it.
+ */
+export async function lineClassifier(db: Database, workspaceId: string) {
   const tags = await db.selectFrom('category_tag').select(['category_id', 'tag']).where('workspace_id', '=', workspaceId).execute();
   const tagsByCategory = Map.groupBy(tags, (row) => row.category_id);
-  return (role: string, categoryId: string | null): ChargeBucket => {
+  const tagsOf = (categoryId: string | null) => new Set((categoryId ? tagsByCategory.get(categoryId) ?? [] : []).map((row) => row.tag));
+  const bucketOf = (role: string, categoryId: string | null): ChargeBucket => {
     if (role === 'RECEIVABLE') return 'external';
-    const categoryTags = new Set((categoryId ? tagsByCategory.get(categoryId) ?? [] : []).map((row) => row.tag));
+    const categoryTags = tagsOf(categoryId);
     return TAG_BUCKETS.find(([tag]) => categoryTags.has(tag))?.[1] ?? 'monthly_spending';
   };
+  const budgeted = (categoryId: string | null) => !tagsOf(categoryId).has(NOT_BUDGETED);
+  return { bucketOf, budgeted };
 }
 
 /** The charges, prepayments, and payments of each cycle, by cycle id (every id asked for is present). */
@@ -59,7 +73,7 @@ export async function cycleTotals(db: Database, workspaceId: string, cycleIds: r
     .where('e.transaction_id', 'in', transactionIds)
     .where('e.card_cycle_id', 'is', null)
     .execute();
-  const bucketOf = await bucketClassifier(db, workspaceId);
+  const { bucketOf, budgeted } = await lineClassifier(db, workspaceId);
   const counterpartsByTransaction = Map.groupBy(counterparts, (row) => row.transaction_id);
   const cardLinesByTransaction = Map.groupBy(cardLines, (row) => row.transaction_id);
 
@@ -73,7 +87,12 @@ export async function cycleTotals(db: Database, workspaceId: string, cycleIds: r
     } else if ((cardLinesByTransaction.get(line.transaction_id) ?? []).length === 1) {
       // A charge's columns come from its counterpart lines (category or receivable).
       for (const other of counterpartsByTransaction.get(line.transaction_id) ?? []) {
-        cycle[bucketOf(other.role, other.category_id)] += other.amount_atoms;
+        const bucket = bucketOf(other.role, other.category_id);
+        cycle[bucket] += other.amount_atoms;
+        if (!budgeted(other.category_id)) {
+          cycle.unbudgeted += other.amount_atoms;
+          if (DISCRETIONARY_BUCKETS.includes(bucket)) cycle.unbudgeted_discretionary += other.amount_atoms;
+        }
       }
     } else {
       // Several card lines in one charge: no way to split counterparts per cycle.

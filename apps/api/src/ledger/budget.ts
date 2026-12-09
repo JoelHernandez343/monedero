@@ -2,12 +2,13 @@ import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
 import { addMonths, dayOfMonth } from '../dates.ts';
 import { uuidv7 } from '../ids.ts';
-import { bucketClassifier, cycleTotals, DISCRETIONARY_BUCKETS, subtotals } from './cycle-totals.ts';
+import { cycleTotals, DISCRETIONARY_BUCKETS, lineClassifier, subtotals } from './cycle-totals.ts';
 
 // The monthly budget. A month holds the statements that close in it (what a card
 // charged, whenever it was bought) and the cash spent in it. Discretionary
 // spending is everything but MSI, fixed charges, and what others owe; the total
-// is everything, to compare with the alert.
+// is everything, to compare with the alert. Categories tagged NOT_BUDGETED (the
+// imported adjustments) count in neither.
 
 export interface BudgetRule { id: string; startsOn: string; discretionary: bigint; alert: bigint }
 export interface MonthSpending { discretionary: bigint; total: bigint }
@@ -71,7 +72,8 @@ export async function monthlySpending(db: Database, workspaceId: string, from: s
   for (const cycle of cycles) {
     const t = totals.get(cycle.id);
     if (!t) continue;
-    add(monthOf(cycle.closes_on), DISCRETIONARY_BUCKETS.reduce((sum, bucket) => sum + t[bucket], 0n), subtotals(t).subtotalDebt);
+    const discretionary = DISCRETIONARY_BUCKETS.reduce((sum, bucket) => sum + t[bucket], 0n) - t.unbudgeted_discretionary;
+    add(monthOf(cycle.closes_on), discretionary, subtotals(t).subtotalDebt - t.unbudgeted);
   }
 
   // Cash: what was spent without a card, on its date. Card payments and moves
@@ -90,8 +92,8 @@ export async function monthlySpending(db: Database, workspaceId: string, from: s
         .where('card.card_cycle_id', 'is not', null),
     )))
     .execute();
-  const bucketOf = await bucketClassifier(db, workspaceId);
-  for (const line of cash) {
+  const { bucketOf, budgeted } = await lineClassifier(db, workspaceId);
+  for (const line of cash.filter((entry) => budgeted(entry.category_id))) {
     const discretionary = DISCRETIONARY_BUCKETS.includes(bucketOf(line.role, line.category_id)) ? line.amount_atoms : 0n;
     add(monthOf(line.effective_date), discretionary, line.amount_atoms);
   }

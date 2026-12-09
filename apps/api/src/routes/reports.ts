@@ -6,7 +6,7 @@ import { addDays } from '../dates.ts';
 import { type Body, money, validator } from '../http.ts';
 import { retryOnConflict } from '../db/writes.ts';
 import { budgetReport, budgetRules, monthOf, setBudget } from '../ledger/budget.ts';
-import { type CycleTotals, cycleTotals, subtotals } from '../ledger/cycle-totals.ts';
+import { cycleTotals, emptyTotals, subtotals } from '../ledger/cycle-totals.ts';
 import { projection } from '../ledger/projection.ts';
 import { occurrenceBody, occurrenceQuery, toConfirm } from '../ledger/schedules.ts';
 
@@ -21,9 +21,6 @@ const budgetMonthBody = (b: { month: string; target: bigint; spent: bigint; rema
   over_alert: b.total > b.alert,
   pays_on: b.paysOn,
 });
-
-/** A cycle with nothing recorded. */
-const emptyCycle: CycleTotals = { monthly_spending: 0n, transport: 0n, food: 0n, deferred: 0n, fixed: 0n, external: 0n, prepaid: 0n, payments: 0n };
 
 /** Balances, spending, and the debt report. */
 export function reportRoutes(db: Database, workspaceId: string): Hono {
@@ -236,7 +233,7 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
 
     const totals = await cycleTotals(db, workspaceId, cycles.map((cycle) => cycle.id));
     return c.json(cycles.map((cycle) => {
-      const t = totals.get(cycle.id) ?? emptyCycle;
+      const t = totals.get(cycle.id) ?? emptyTotals();
       const { subtotal, subtotalDebt } = subtotals(t);
       return {
         ...cycle,

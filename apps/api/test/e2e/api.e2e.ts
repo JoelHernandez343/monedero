@@ -808,10 +808,21 @@ describe('budget', () => {
       entries: [{ ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(100) }, { ledgerAccountId: ACCOUNT.available, amountAtoms: mxn(-100) }],
     })).status, 201);
 
+    const before = responses.budgetMonth.array().parse((await request('GET', '/reports/budget?from=2027-08&to=2027-08')).body)[0];
+    // An adjustment (category tagged NOT_BUDGETED) counts in neither the spending nor the total.
+    assert.equal((await post({
+      type: 'CASH_EXPENSE', effectiveDate: '2027-08-12', description: 'Adjustment', idempotencyKey: 'e2e:budget-adjustment',
+      entries: [
+        { ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(5_000), categoryId: '00000000-0000-7000-8000-000000000411' },
+        { ledgerAccountId: ACCOUNT.available, amountAtoms: mxn(-5_000) },
+      ],
+    })).status, 201);
+
     const { status, body } = await request('GET', '/reports/budget?from=2027-08&to=2027-08');
     assert.equal(status, 200);
     const [august] = responses.budgetMonth.array().parse(body);
     assert.deepEqual([august?.discretionary_spent_atoms, august?.remaining_atoms], [mxn(400), mxn(600)]);
+    assert.equal(august?.total_atoms, before?.total_atoms);
     // Fixed charges are not discretionary, but count in the month's total.
     assert.ok(BigInt(august?.total_atoms ?? 0) >= BigInt(mxn(400)));
   });
