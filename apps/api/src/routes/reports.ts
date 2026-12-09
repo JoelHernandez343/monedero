@@ -4,20 +4,12 @@ import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
 import { addDays } from '../dates.ts';
 import { type Body, money, validator } from '../http.ts';
+import { type CycleTotals, cycleTotals, subtotals } from '../ledger/cycle-totals.ts';
 import { projection } from '../ledger/projection.ts';
 import { occurrenceBody, occurrenceQuery, toConfirm } from '../ledger/schedules.ts';
 
-/** Columns of the workbook's debt sheet that come from charges. */
-const CHARGE_BUCKETS = ['monthly_spending', 'transport', 'food', 'deferred', 'fixed', 'external'] as const;
-type ChargeBucket = (typeof CHARGE_BUCKETS)[number];
-
-/** Category tags that give a charge its own debt column; the rest is monthly spending. */
-const TAG_BUCKETS: [string, ChargeBucket][] = [
-  ['INSTALLMENT', 'deferred'],
-  ['FIXED', 'fixed'],
-  ['TRANSPORT', 'transport'],
-  ['FOOD', 'food'],
-];
+/** A cycle with nothing recorded. */
+const emptyCycle: CycleTotals = { monthly_spending: 0n, transport: 0n, food: 0n, deferred: 0n, fixed: 0n, external: 0n, prepaid: 0n, payments: 0n };
 
 /** Balances, spending, and the debt report. */
 export function reportRoutes(db: Database, workspaceId: string): Hono {
@@ -205,79 +197,21 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
     const cycles = await cyclesQuery.execute();
     if (cycles.length === 0) return c.json([]);
 
-    const cardLines = await db
-      .selectFrom('ledger_entry as e')
-      .innerJoin('financial_transaction as t', 't.id', 'e.transaction_id')
-      .select(['e.transaction_id', 'e.card_cycle_id', 'e.amount_atoms', 't.transaction_type'])
-      .where('e.workspace_id', '=', workspaceId)
-      .where('e.card_cycle_id', 'in', cycles.map((cycle) => cycle.id))
-      .where('e.status', '=', 'POSTED')
-      .where('e.reality', '=', 'ACTUAL')
-      .execute();
-
-    const transactionIds = [...new Set(cardLines.map((line) => line.transaction_id))];
-    const counterparts = transactionIds.length === 0 ? [] : await db
-      .selectFrom('ledger_entry as e')
-      .innerJoin('ledger_account as a', 'a.id', 'e.ledger_account_id')
-      .select(['e.transaction_id', 'e.amount_atoms', 'e.category_id', 'a.role'])
-      .where('e.workspace_id', '=', workspaceId)
-      .where('e.transaction_id', 'in', transactionIds)
-      .where('e.card_cycle_id', 'is', null)
-      .execute();
-    const tags = await db
-      .selectFrom('category_tag')
-      .select(['category_id', 'tag'])
-      .where('workspace_id', '=', workspaceId)
-      .execute();
-
-    const tagsByCategory = new Map<string, Set<string>>();
-    for (const { category_id, tag } of tags) {
-      tagsByCategory.set(category_id, (tagsByCategory.get(category_id) ?? new Set()).add(tag));
-    }
-    const bucketOf = (role: string, categoryId: string | null): ChargeBucket => {
-      if (role === 'RECEIVABLE') return 'external';
-      const categoryTags = categoryId ? tagsByCategory.get(categoryId) : undefined;
-      return TAG_BUCKETS.find(([tag]) => categoryTags?.has(tag))?.[1] ?? 'monthly_spending';
-    };
-    const counterpartsByTransaction = Map.groupBy(counterparts, (row) => row.transaction_id);
-    const cardLinesByTransaction = Map.groupBy(cardLines, (row) => row.transaction_id);
-
-    type Totals = Record<ChargeBucket | 'prepaid' | 'payments', bigint>;
-    const totals = new Map<string, Totals>(cycles.map((cycle) => [cycle.id, {
-      monthly_spending: 0n, transport: 0n, food: 0n, deferred: 0n, fixed: 0n, external: 0n, prepaid: 0n, payments: 0n,
-    }]));
-
-    for (const line of cardLines) {
-      const cycleTotals = totals.get(line.card_cycle_id!)!;
-      if (line.transaction_type === 'CARD_PAYMENT') {
-        cycleTotals.payments += line.amount_atoms; // debit to the card: reduces debt
-      } else if (line.transaction_type === 'CORRECTION') {
-        cycleTotals.prepaid += line.amount_atoms;
-      } else if (cardLinesByTransaction.get(line.transaction_id)!.length === 1) {
-        // A charge's columns come from its counterpart lines (category or receivable).
-        for (const other of counterpartsByTransaction.get(line.transaction_id) ?? []) {
-          cycleTotals[bucketOf(other.role, other.category_id)] += other.amount_atoms;
-        }
-      } else {
-        // Several card lines in one charge: no way to split counterparts per cycle.
-        cycleTotals.monthly_spending += -line.amount_atoms;
-      }
-    }
-
+    const totals = await cycleTotals(db, workspaceId, cycles.map((cycle) => cycle.id));
     return c.json(cycles.map((cycle) => {
-      const t = totals.get(cycle.id)!;
-      const subtotal = CHARGE_BUCKETS.reduce((sum, bucket) => sum + t[bucket], 0n);
-      const subtotalDebt = subtotal - t.prepaid;
+      const t = totals.get(cycle.id) ?? emptyCycle;
+      const { subtotal, subtotalDebt } = subtotals(t);
       return {
         ...cycle,
-        ...Object.fromEntries(CHARGE_BUCKETS.map((bucket) => [bucket, money(t[bucket])])),
+        monthly_spending: money(t.monthly_spending), transport: money(t.transport), food: money(t.food),
+        deferred: money(t.deferred), fixed: money(t.fixed), external: money(t.external),
         subtotal: money(subtotal),
         prepaid: money(t.prepaid),
         subtotal_debt: money(subtotalDebt),
         payments: money(t.payments),
         pending: money(subtotalDebt - t.payments),
       };
-    }));
+    }) satisfies Body<typeof responses.debtReportRow>[]);
   });
 
   return app;
