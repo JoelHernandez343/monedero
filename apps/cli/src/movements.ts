@@ -61,6 +61,14 @@ export function receivables(catalog: Catalog): Choice[] {
     .map((a) => choice(catalog.parties.find((p) => p.id === a.party_id)?.display_name ?? a.display_name ?? a.code, a));
 }
 
+/** People you share with or owe: those with an account of their own, with their party. */
+export function people(catalog: Catalog): (Choice & { partyId: string })[] {
+  return receivables(catalog).flatMap((choice) => {
+    const partyId = catalog.ledgerAccounts.find((a) => a.id === choice.ledgerAccountId)?.party_id;
+    return partyId ? [{ ...choice, partyId }] : [];
+  });
+}
+
 export function incomeSources(catalog: Catalog): Choice[] {
   return catalog.ledgerAccounts
     .filter((a) => a.account_class === 'INCOME')
@@ -174,6 +182,50 @@ export function envelopeMove(m: Common & { amountAtoms: bigint; from: Choice; to
 }
 
 /** Someone paying you back what they owed, into what can be spent. */
+// --- People ----------------------------------------------------------------------------------
+
+/** A share such as "1/2", for what someone owes of a purchase or a plan. */
+export interface Share { numerator: number; denominator: number }
+
+export function parseShare(text: string): Share {
+  const match = /^\s*(\d+)\s*\/\s*(\d+)\s*$/.exec(text);
+  const numerator = Number(match?.[1]);
+  const denominator = Number(match?.[2]);
+  if (!match || numerator < 1 || denominator < 1 || numerator > denominator) throw new Error(`A share is a fraction like 1/2, got "${text}"`);
+  return { numerator, denominator };
+}
+
+/** Someone's share of an amount, in whole cents (as statements show it). */
+export const shareOf = (amountAtoms: bigint, share: Share) =>
+  amountAtoms * BigInt(share.numerator) / BigInt(share.denominator) / 100n * 100n;
+
+/**
+ * Paying someone what you owe them: their account goes back toward zero. (When
+ * they pay you, it is a reimbursement.)
+ */
+export function settlement(m: Common & { amountAtoms: bigint; to: Choice; from: Choice }): PostTransactionInput {
+  positive(m.amountAtoms);
+  return {
+    ...header('SETTLEMENT', m, `You pay ${m.to.label}`),
+    entries: [
+      { ledgerAccountId: m.to.ledgerAccountId, amountAtoms: atoms(m.amountAtoms) },
+      { ledgerAccountId: m.from.ledgerAccountId, amountAtoms: atoms(-m.amountAtoms) },
+    ],
+  };
+}
+
+/**
+ * Settling up with someone, by the sign of their balance: you pay what you owe
+ * them, or record that they paid you what they owed. Without an amount, all of it.
+ */
+export function settleUp(m: Common & { balanceAtoms: bigint; amountAtoms?: bigint | undefined; person: Choice; cash: Choice }): PostTransactionInput {
+  if (m.balanceAtoms === 0n) throw new Error(`Nothing to settle with ${m.person.label}: neither owes the other`);
+  const youOwe = m.balanceAtoms < 0n;
+  const amountAtoms = m.amountAtoms ?? (youOwe ? -m.balanceAtoms : m.balanceAtoms);
+  const common = { date: m.date, description: m.description, key: m.key, amountAtoms };
+  return youOwe ? settlement({ ...common, to: m.person, from: m.cash }) : reimbursement({ ...common, from: m.person, to: m.cash });
+}
+
 export function reimbursement(m: Common & { amountAtoms: bigint; from: Choice; to: Choice }): PostTransactionInput {
   positive(m.amountAtoms);
   return {
@@ -281,6 +333,7 @@ export const scheduleAccounts = (catalog: Catalog) => [...cards(catalog), ...cas
  */
 export function msiPurchase(m: {
   card: CardChoice; concept: string; totalAtoms: bigint; installments: number; date: string; key?: string | undefined; scenarioId?: string | undefined;
+  sharedWith?: ({ partyId: string } & Share) | undefined;
 }): CreateScheduleInput {
   positive(m.totalAtoms, 'The total');
   const fewest = m.scenarioId ? 1 : 2;
@@ -292,7 +345,10 @@ export function msiPurchase(m: {
     concept: m.concept,
     status: 'ACTIVE',
     startsOn: m.date,
-    installment: { totalAtoms: String(m.totalAtoms), installmentCount: m.installments },
+    installment: {
+      totalAtoms: String(m.totalAtoms), installmentCount: m.installments,
+      ...(m.sharedWith ? { sharedWithPartyId: m.sharedWith.partyId, shareNumerator: m.sharedWith.numerator, shareDenominator: m.sharedWith.denominator } : {}),
+    },
     ...(m.scenarioId ? { scenarioId: m.scenarioId } : {}),
   };
 }
@@ -304,10 +360,13 @@ export function msiPurchase(m: {
 export function fixedCharge(m: {
   account: { financialAccountId: string }; concept: string; amountAtoms: bigint; day?: number | undefined; autoPay: boolean; scenarioId?: string | undefined;
   sharedWith?: { partyId: string; numerator: number; denominator: number } | undefined; startsOn: string; key?: string | undefined;
+  /** An obligation to this party (e.g. an allowance) instead of a charge to the account. */
+  owedTo?: string | undefined;
 }): CreateScheduleInput {
   positive(m.amountAtoms);
   if (m.day !== undefined && (m.day < 1 || m.day > 31)) throw new Error('The day must be between 1 and 31');
   if (m.sharedWith && (m.sharedWith.numerator < 1 || m.sharedWith.numerator > m.sharedWith.denominator)) throw new Error('The share must be a fraction like 1/2');
+  if (m.owedTo && m.sharedWith) throw new Error('What you owe someone is not shared with anyone');
   return {
     type: 'RECURRING',
     idempotencyKey: m.key ?? `cli:${randomUUID()}`,
@@ -319,6 +378,7 @@ export function fixedCharge(m: {
       direction: 'OUTFLOW', cadence: 'MONTHLY', expectedAtoms: String(m.amountAtoms), autoPay: m.autoPay,
       ...(m.day ? { expectedDay: m.day } : {}),
       ...(m.sharedWith ? { sharedWithPartyId: m.sharedWith.partyId, shareNumerator: m.sharedWith.numerator, shareDenominator: m.sharedWith.denominator } : {}),
+      ...(m.owedTo ? { payeePartyId: m.owedTo } : {}),
     },
     ...(m.scenarioId ? { scenarioId: m.scenarioId } : {}),
   };

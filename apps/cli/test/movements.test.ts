@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { CardCycle, Occurrence, ScheduleSummary } from '../src/api.ts';
 import {
   type Catalog, cardPayment, cards, cashAccounts, corrected, cycleToPay, envelopeMove, envelopes, expense, fixedCharge, msiPurchase,
-  cancellationPreview, chargesToConfirm, confirmation, purchaseCancellation, expectedIncome, openFixedCharges, receivables, refund, suggestFixedCharge,
+  cancellationPreview, chargesToConfirm, confirmation, parseShare, people, settleUp, shareOf, purchaseCancellation, expectedIncome, openFixedCharges, receivables, refund, suggestFixedCharge,
 } from '../src/movements.ts';
 
 const id = (n: number) => `00000000-0000-7000-8000-${String(n).padStart(12, '0')}`;
@@ -198,5 +198,38 @@ describe('cancelling an MSI purchase', () => {
     ]);
     expect(cancellationPreview(summary, { mode: 'KEEP_INSTALLMENTS', date: '2027-03-01', refundAtoms: '25000000' })[0]).toContain('$2,500.00');
     expect(cancellationPreview({ ...summary, pending: 0, pending_atoms: '0' }, { mode: 'SETTLE', date: '2027-03-01' })[0]).toContain('already charged');
+  });
+});
+
+describe('people', () => {
+  test('reads a share as a fraction and takes it in whole cents', () => {
+    expect(parseShare('1/2')).toEqual({ numerator: 1, denominator: 2 });
+    expect(() => parseShare('3/2')).toThrow('fraction');
+    expect(shareOf(4_670_000n, parseShare('1/2'))).toBe(2_335_000n); // half of 467.00
+    expect(shareOf(1_000_000n, parseShare('1/3'))).toBe(333_300n); // 33.33, not 33.3333
+  });
+
+  test('lists the people with an account of their own', () => {
+    expect(people(catalog).map((p) => [p.label, p.partyId])).toEqual([['Sam', id(102)]]);
+  });
+
+  test('settles up by the sign of the balance', () => {
+    const [sam] = people(catalog);
+    const [debit] = cashAccounts(catalog);
+    if (!sam || !debit) throw new Error('fixture');
+    const youOwe = settleUp({ date: '2027-01-15', person: sam, cash: debit, balanceAtoms: -95_000_000n });
+    expect([youOwe.type, youOwe.entries.map((e) => e.amountAtoms)]).toEqual(['SETTLEMENT', ['95000000', '-95000000']]);
+    const theyOwe = settleUp({ date: '2027-01-15', person: sam, cash: debit, balanceAtoms: 2_000_000n, amountAtoms: 500_000n });
+    expect([theyOwe.type, theyOwe.entries.map((e) => e.amountAtoms)]).toEqual(['REIMBURSEMENT', ['500000', '-500000']]);
+    expect(() => settleUp({ date: '2027-01-15', person: sam, cash: debit, balanceAtoms: 0n })).toThrow('Nothing to settle');
+  });
+
+  test('shares an MSI purchase and owes a fixed charge to someone', () => {
+    const [card] = cards(catalog);
+    if (!card) throw new Error('fixture');
+    expect(msiPurchase({ card, concept: 'Drill', totalAtoms: 6_000_000n, installments: 3, date: '2028-01-10', sharedWith: { partyId: id(102), numerator: 1, denominator: 2 } }).installment)
+      .toEqual({ totalAtoms: '6000000', installmentCount: 3, sharedWithPartyId: id(102), shareNumerator: 1, shareDenominator: 2 });
+    expect(fixedCharge({ account: { financialAccountId: id(202) }, concept: 'Allowance', amountAtoms: 60_000_000n, day: 15, autoPay: false, owedTo: id(102), startsOn: '2028-01-01' }).recurring?.payeePartyId)
+      .toBe(id(102));
   });
 });

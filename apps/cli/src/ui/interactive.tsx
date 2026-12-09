@@ -4,7 +4,7 @@ import { apiUrl } from '../api.ts';
 import { FortnightWizard } from './fortnight.tsx';
 import { CaptureContext } from './hooks.ts';
 import {
-  CancelPurchaseForm, ChargeDueForm, ConfirmChargeForm, EnvelopeForm, ExpenseForm, FixedChargeForm, IncomeForm, MsiForm, PaymentForm, RefundForm, ReimbursementForm,
+  CancelPurchaseForm, ChargeDueForm, SettleForm, ConfirmChargeForm, EnvelopeForm, ExpenseForm, FixedChargeForm, IncomeForm, MsiForm, PaymentForm, RefundForm, ReimbursementForm,
 } from './forms.tsx';
 import { BalancesView, CardsView, SchedulesView, SpendingView, TransactionsView } from './views.tsx';
 
@@ -23,6 +23,7 @@ const MENU: Entry[] = [
   { label: 'Record income', hint: 'E.g. the fortnight\'s salary', form: true, render: (done) => <IncomeForm onDone={done} /> },
   { label: 'Pay a card', hint: 'A payment applied to one statement', form: true, render: (done) => <PaymentForm onDone={done} /> },
   { label: 'Move between envelopes', hint: 'Set aside savings, or take it out', form: true, render: (done) => <EnvelopeForm onDone={done} /> },
+  { label: 'Settle up with someone', hint: 'Pay what you owe them, or record what they paid you', form: true, render: (done) => <SettleForm onDone={done} /> },
   { label: 'Someone pays you back', hint: 'What they owed you', form: true, render: (done) => <ReimbursementForm onDone={done} /> },
   { label: 'Record a refund', hint: 'Money returned for a purchase', form: true, render: (done) => <RefundForm onDone={done} /> },
   { label: 'Buy on MSI', hint: 'Interest-free installments, charged cycle by cycle', form: true, render: (done) => <MsiForm onDone={done} /> },

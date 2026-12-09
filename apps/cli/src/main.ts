@@ -21,6 +21,7 @@ Usage:
   monedero payment add             Pay a card statement
   monedero envelope move           Move money between envelopes (set aside, take out)
   monedero reimbursement add       Someone pays you back
+  monedero settle <person>         Settle up with someone: pay what you owe, or what they paid you
   monedero refund add              Money returned for a purchase
   monedero adjustment add          A gain (e.g. a yield) or a loss that is not spending
   monedero fortnight status        What is pending when a fortnight starts
@@ -50,6 +51,7 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
   payment: async () => (await import('./commands/payment.ts')).payment,
   envelope: async () => (await import('./commands/envelope.ts')).envelope,
   reimbursement: async () => (await import('./commands/reimbursement.ts')).reimbursement,
+  settle: async () => (await import('./commands/settle.ts')).settle,
   refund: async () => (await import('./commands/refund.ts')).refund,
   msi: async () => (await import('./commands/msi.ts')).msi,
   adjustment: async () => (await import('./commands/adjustment.ts')).adjustment,

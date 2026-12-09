@@ -6,7 +6,7 @@ import { api, type TransactionDetail } from '../api.ts';
 import { addDays, today } from '../dates.ts';
 import { formatAtoms, parseAmountToAtoms } from '../money.ts';
 import {
-  type Catalog, type Choice, CANCEL_MODES, cancellablePlans, cancellationPreview, purchaseCancellation, adjustment, cardPayment, cards, cashAccounts, chargesToConfirm, confirmation, corrected, cycleToPay, fixedCharge, msiPurchase, openFixedCharges,
+  type Catalog, type Choice, CANCEL_MODES, parseShare, people, settleUp, shareOf, cancellablePlans, cancellationPreview, purchaseCancellation, adjustment, cardPayment, cards, cashAccounts, chargesToConfirm, confirmation, corrected, cycleToPay, fixedCharge, msiPurchase, openFixedCharges,
   scheduleAccounts, suggestFixedCharge, envelopeMove, envelopes, expense,
   expenseCategories, income, incomeSources, loadCatalog, paymentSources, receivables, record, refund, reimbursement,
 } from '../movements.ts';
@@ -40,6 +40,16 @@ function date(values: Values): string {
 }
 
 const common = (values: Values) => ({ date: date(values), description: values.description });
+
+/** What someone owes of an expense: all of it, an amount, or a share such as 1/2. */
+function owedOf(values: Values, total: bigint): bigint {
+  const owed = values.owed?.trim();
+  if (!owed) return total;
+  return owed.includes('/') ? shareOf(total, parseShare(owed)) : amount(values, 'owed');
+}
+
+/** People to share with or owe, and nobody first. */
+const peopleOptions = (catalog: Catalog): Option[] => [{ id: NONE, label: '— nobody —' }, ...people(catalog).map((p) => ({ id: p.partyId, label: p.label }))];
 
 const DATE: Field = { name: 'date', label: 'Date', kind: 'date' };
 /** A plan only simulated in a scenario, created if new (see monedero scenario). */
@@ -117,7 +127,7 @@ export function ExpenseForm({ onDone }: { onDone: Done }) {
         { name: 'account', label: 'Paid with', kind: 'select', options: accountOptions(paymentSources(catalog)) },
         { name: 'category', label: 'Category', kind: 'select', options: [...categoryOptions(catalog), { id: NONE, label: '— none (all owed) —' }] },
         { name: 'owedBy', label: 'Owed by', kind: 'select', options: [{ id: NONE, label: '— nobody —' }, ...accountOptions(receivables(catalog))] },
-        ...(values.owedBy ? [{ name: 'owed', label: 'Owed amount', kind: 'amount', placeholder: '(all of it)' } as Field] : []),
+        ...(values.owedBy ? [{ name: 'owed', label: 'Owed', kind: 'text', placeholder: '(all of it) an amount, or a share like 1/2' } satisfies Field] : []),
         DESCRIPTION,
         DATE,
         ...(paysOptions(values).length > 1 ? [{ name: 'pays', label: 'Pays', kind: 'select', options: paysOptions(values) } as Field] : []),
@@ -132,7 +142,7 @@ export function ExpenseForm({ onDone }: { onDone: Done }) {
           amountAtoms: total,
           source: pickChoice(paymentSources(catalog), values.account)!,
           categoryId: values.category === NONE ? undefined : category?.id,
-          owed: receivable ? { receivable, amountAtoms: values.owed ? amount(values, 'owed') : total } : undefined,
+          owed: receivable ? { receivable, amountAtoms: owedOf(values, total) } : undefined,
           paysOccurrenceId: pays?.id || undefined,
         });
       }}
@@ -503,6 +513,8 @@ export function MsiForm({ onDone }: { onDone: Done }) {
         { name: 'total', label: 'Total', kind: 'amount' },
         { name: 'installments', label: 'Installments', kind: 'text', placeholder: 'e.g. 12' },
         DATE,
+        { name: 'shared', label: 'Shared with', kind: 'select', options: peopleOptions(data) },
+        ...(values.shared ? [{ name: 'share', label: 'Their share', kind: 'text', placeholder: '1/2' } satisfies Field] : []),
         SCENARIO,
       ]}
       values={values}
@@ -513,6 +525,7 @@ export function MsiForm({ onDone }: { onDone: Done }) {
         const request = msiPurchase({
           card: pickChoice(cards(data), values.card)!, concept: values.concept.trim(), totalAtoms: amount(values, 'total'),
           installments: Number(values.installments), date: date(values), key, scenarioId: await scenarioOf(values),
+          sharedWith: values.shared ? { partyId: values.shared, ...parseShare(values.share || '1/2') } : undefined,
         });
         const created = await api.createSchedule(request);
         const charged = values.scenario?.trim() ? simulatedNote(values) : ' (charged by "Charge what is due")';
@@ -537,8 +550,9 @@ export function FixedChargeForm({ onDone }: { onDone: Done }) {
         { name: 'account', label: 'Charged to', kind: 'select', options: accountOptions(scheduleAccounts(data)) },
         { name: 'day', label: 'Day of month', kind: 'text', placeholder: '1-31 (optional)' },
         { name: 'autoPay', label: 'Charged', kind: 'select', options: [{ id: 'yes', label: 'automatically' }, { id: 'no', label: 'by hand (I pay it with any account)' }] },
-        { name: 'shared', label: 'Shared with', kind: 'select', options: people },
-        ...(values.shared ? [{ name: 'share', label: 'Their share', kind: 'text', placeholder: '1/2' } as Field] : []),
+        { name: 'owedTo', label: 'Owed to', kind: 'select', options: peopleOptions(data) },
+        ...(values.owedTo ? [] : [{ name: 'shared', label: 'Shared with', kind: 'select', options: people } satisfies Field]),
+        ...(values.shared && !values.owedTo ? [{ name: 'share', label: 'Their share', kind: 'text', placeholder: '1/2' } satisfies Field] : []),
         SCENARIO,
       ]}
       values={values}
@@ -553,7 +567,8 @@ export function FixedChargeForm({ onDone }: { onDone: Done }) {
           amountAtoms: amount(values),
           day: values.day ? Number(values.day) : undefined,
           autoPay: (values.autoPay ?? 'yes') === 'yes',
-          sharedWith: values.shared ? { partyId: values.shared, numerator: numerator ?? 1, denominator: denominator ?? 2 } : undefined,
+          sharedWith: values.shared && !values.owedTo ? { partyId: values.shared, numerator: numerator ?? 1, denominator: denominator ?? 2 } : undefined,
+          owedTo: values.owedTo || undefined,
           startsOn: addDays(today(), 1),
           key,
           scenarioId: await scenarioOf(values),
@@ -675,5 +690,38 @@ export function CancelPurchaseForm({ onDone }: { onDone: Done }) {
         {preview.map((line) => <Text key={line} color="yellow">{`  ${line}`}</Text>)}
       </Box>
     </Box>
+  );
+}
+
+/** Settling up with someone, by their balance: what you owe them, or what they owed you. */
+export function SettleForm({ onDone }: { onDone: Done }) {
+  const balances = useApi(() => api.balances(), []);
+  const balanceOf = (catalog: Catalog, values: Values) => {
+    const person = pickChoice(people(catalog), values.person);
+    return BigInt(balances.data?.find((b) => b.id === person?.ledgerAccountId)?.balance_atoms ?? '0');
+  };
+  return (
+    <MovementForm
+      title="SETTLE UP WITH SOMEONE"
+      onDone={onDone}
+      fields={(catalog, values) => {
+        const balance = balanceOf(catalog, values);
+        const owes = balance === 0n ? 'even' : balance < 0n ? `you owe ${formatAtoms(-balance)}` : `they owe you ${formatAtoms(balance)}`;
+        return [
+          { name: 'person', label: 'With', kind: 'select', options: accountOptions(people(catalog)) },
+          { name: 'amount', label: 'Amount', kind: 'amount', placeholder: `(${owes}: all of it)` },
+          ...cashField('account', 'Through', cashAccounts(catalog)),
+          DESCRIPTION,
+          DATE,
+        ];
+      }}
+      build={(catalog, values) => settleUp({
+        ...common(values),
+        person: pickChoice(people(catalog), values.person)!,
+        cash: pickChoice(cashAccounts(catalog), values.account)!,
+        balanceAtoms: balanceOf(catalog, values),
+        amountAtoms: values.amount ? amount(values) : undefined,
+      })}
+    />
   );
 }
