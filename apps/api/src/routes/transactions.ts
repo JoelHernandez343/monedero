@@ -2,6 +2,7 @@ import { requests, type responses } from '@monedero/contract';
 import { Hono } from 'hono';
 import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
+import { retryOnConflict } from '../db/writes.ts';
 import { type Body, money, validator } from '../http.ts';
 import { correctTransaction, editTransaction, reverseTransaction } from '../ledger/corrections.ts';
 import { postTransaction } from '../ledger/post-transaction.ts';
@@ -47,22 +48,22 @@ export function transactionRoutes(db: Database, workspaceId: string): Hono {
   });
 
   // A mirror of the transaction on its own date; what it paid is pending again.
-  app.post('/transactions/:id/reverse', validator('param', requests.idParam), validator('json', requests.reverseTransaction), async (c) => {
+  app.post('/transactions/:id/reverse', validator('param', requests.idParam), validator('json', requests.reverseTransaction), async (c) => retryOnConflict(async () => {
     const result = await reverseTransaction(db, workspaceId, c.req.valid('param').id, c.req.valid('json').description);
     return c.json(result satisfies Body<typeof responses.transactionPosted>, result.created ? 201 : 200);
-  });
+  }));
 
   // Description, note, merchant, a line's category, or the statement a payment applies to.
-  app.patch('/transactions/:id', validator('param', requests.idParam), validator('json', requests.editTransaction), async (c) => {
+  app.patch('/transactions/:id', validator('param', requests.idParam), validator('json', requests.editTransaction), async (c) => retryOnConflict(async () => {
     await editTransaction(db, workspaceId, c.req.valid('param').id, c.req.valid('json'));
     return c.json((await transactionDetail(db, workspaceId, c.req.valid('param').id))! satisfies Body<typeof responses.transactionDetail>);
-  });
+  }));
 
   // Reverses the transaction, then records its corrected version (checked first).
-  app.post('/transactions/:id/correct', validator('param', requests.idParam), validator('json', requests.correctTransaction), async (c) => {
+  app.post('/transactions/:id/correct', validator('param', requests.idParam), validator('json', requests.correctTransaction), async (c) => retryOnConflict(async () => {
     const result = await correctTransaction(db, workspaceId, c.req.valid('param').id, c.req.valid('json').transaction);
     return c.json(result satisfies Body<typeof responses.transactionCorrected>, result.created ? 201 : 200);
-  });
+  }));
 
   return app;
 }
@@ -84,13 +85,14 @@ async function transactionDetail(db: Database, workspaceId: string, id: string) 
       'e.line_no', 'e.ledger_account_id', 'a.code as ledger_account_code',
       'e.category_id', 'e.card_cycle_id', 'e.amount_atoms', 'e.memo', 'e.external_ref',
     ])
+    .where('e.workspace_id', '=', workspaceId)
     .where('e.transaction_id', '=', id)
     .orderBy('e.line_no')
     .execute();
 
   const [reversal, occurrence] = await Promise.all([
-    db.selectFrom('financial_transaction').select('id').where('reversal_of_id', '=', id).executeTakeFirst(),
-    db.selectFrom('schedule_occurrence').select('id').where('fulfilled_transaction_id', '=', id).executeTakeFirst(),
+    db.selectFrom('financial_transaction').select('id').where('workspace_id', '=', workspaceId).where('reversal_of_id', '=', id).executeTakeFirst(),
+    db.selectFrom('schedule_occurrence').select('id').where('workspace_id', '=', workspaceId).where('fulfilled_transaction_id', '=', id).executeTakeFirst(),
   ]);
   return {
     ...header,

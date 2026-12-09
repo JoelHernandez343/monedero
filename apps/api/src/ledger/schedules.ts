@@ -1,6 +1,7 @@
 import type { CancelPurchase, ConfirmOccurrence, CreateSchedule } from '@monedero/contract';
 import type { Database } from '../db/client.ts';
 import { addDays, addMonths, dayOfMonth } from '../dates.ts';
+import { batches } from '../db/writes.ts';
 import { uuidv7 } from '../ids.ts';
 import { money } from '../http.ts';
 import { LedgerError } from './errors.ts';
@@ -102,13 +103,17 @@ export async function syncRecurring(db: Database, workspaceId: string, until: st
     const dates = recurringDates(rule, rule.last?.due_on, until);
     if (dates.length === 0) return 0;
     const start = rule.last?.sequence_no ?? 0;
-    await db.insertInto('schedule_occurrence')
-      .values(dates.map((dueOn, i) => ({
-        id: uuidv7(), workspace_id: workspaceId, schedule_id: rule.id, sequence_no: start + i + 1,
-        due_on: dueOn, expected_amount_atoms: rule.expected_amount_atoms, state: 'SCHEDULED',
-      })))
-      .onConflict((oc) => oc.columns(['schedule_id', 'sequence_no']).doNothing())
-      .execute();
+    const rows = dates.map((dueOn, i) => ({
+      id: uuidv7(), workspace_id: workspaceId, schedule_id: rule.id, sequence_no: start + i + 1,
+      due_on: dueOn, expected_amount_atoms: rule.expected_amount_atoms, state: 'SCHEDULED',
+    }));
+    // In batches, each its own transaction: a far horizon may hold more rows than DSQL takes at once.
+    for (const batch of batches(rows)) {
+      await db.insertInto('schedule_occurrence')
+        .values(batch)
+        .onConflict((oc) => oc.columns(['schedule_id', 'sequence_no']).doNothing())
+        .execute();
+    }
     return dates.length;
   }));
   return created.reduce((sum, n) => sum + n, 0);
@@ -270,7 +275,7 @@ export async function cancelSchedule(db: Database, workspaceId: string, id: stri
       .where('workspace_id', '=', workspaceId).where('id', '=', id).executeTakeFirst();
     if (updated.numUpdatedRows === 0n) return 0;
     const cancelled = await trx.updateTable('schedule_occurrence').set({ state: 'CANCELLED' })
-      .where('schedule_id', '=', id).where('state', '=', 'SCHEDULED').executeTakeFirst();
+      .where('workspace_id', '=', workspaceId).where('schedule_id', '=', id).where('state', '=', 'SCHEDULED').executeTakeFirst();
     return Number(cancelled.numUpdatedRows) + 1;
   });
   if (result === 0) throw new LedgerError('UNKNOWN_SCHEDULE', `Unknown schedule ${id}`);

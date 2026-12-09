@@ -2,6 +2,7 @@ import { type CreateSchedule, requests, type responses } from '@monedero/contrac
 import { Hono } from 'hono';
 import type { Database } from '../db/client.ts';
 import { type Body, money, validator } from '../http.ts';
+import { retryOnConflict } from '../db/writes.ts';
 import { uuidv7 } from '../ids.ts';
 import { LedgerError } from '../ledger/post-transaction.ts';
 import { cancelPurchase, cancelSchedule, chargeDue, confirmOccurrence, installmentOccurrences, occurrenceBody, occurrenceQuery, syncRecurring } from '../ledger/schedules.ts';
@@ -26,7 +27,7 @@ function validate(input: CreateSchedule): void {
 export function scheduleRoutes(db: Database, workspaceId: string): Hono {
   const app = new Hono();
 
-  app.post('/schedules', validator('json', requests.createSchedule), async (c) => {
+  app.post('/schedules', validator('json', requests.createSchedule), async (c) => retryOnConflict(async () => {
     const sent = c.req.valid('json');
     // An installment plan sent without occurrences gets them from the card's cycles.
     const input = sent.type === 'INSTALLMENT' && sent.installment && sent.occurrences.length === 0
@@ -41,7 +42,7 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
       .where('idempotency_key', '=', input.idempotencyKey)
       .executeTakeFirst();
     if (existing) {
-      return c.json({ scheduleId: existing.id, created: false, occurrences: await occurrenceIds(db, existing.id) } satisfies Body<typeof responses.scheduleCreated>, 200);
+      return c.json({ scheduleId: existing.id, created: false, occurrences: await occurrenceIds(db, workspaceId, existing.id) } satisfies Body<typeof responses.scheduleCreated>, 200);
     }
 
     const scheduleId = uuidv7();
@@ -98,8 +99,8 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
           .execute();
       }
     });
-    return c.json({ scheduleId, created: true, occurrences: await occurrenceIds(db, scheduleId) } satisfies Body<typeof responses.scheduleCreated>, 201);
-  });
+    return c.json({ scheduleId, created: true, occurrences: await occurrenceIds(db, workspaceId, scheduleId) } satisfies Body<typeof responses.scheduleCreated>, 201);
+  }));
 
   app.get('/schedules', async (c) => {
     const schedules = await db
@@ -137,14 +138,14 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
   });
 
   // Creates the occurrences of recurring rules up to a date (nothing is charged).
-  app.post('/schedules/sync', validator('json', requests.scheduleHorizon), async (c) => {
+  app.post('/schedules/sync', validator('json', requests.scheduleHorizon), async (c) => retryOnConflict(async () => {
     return c.json({ generated: await syncRecurring(db, workspaceId, c.req.valid('json').until) } satisfies Body<typeof responses.schedulesSynced>);
-  });
+  }));
 
   // Charges the MSI installments due up to a date; fixed charges wait to be
   // confirmed or paid by hand. Idempotent, so a scheduled job (EventBridge in AWS)
   // can call it every day.
-  app.post('/schedules/charge-due', validator('json', requests.scheduleHorizon), async (c) => {
+  app.post('/schedules/charge-due', validator('json', requests.scheduleHorizon), async (c) => retryOnConflict(async () => {
     const { until } = c.req.valid('json');
     const result = await chargeDue(db, workspaceId, until);
     return c.json({
@@ -155,25 +156,25 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
       })),
       waiting: result.waiting.map(occurrenceBody),
     } satisfies Body<typeof responses.chargeDueResult>);
-  });
+  }));
 
   // The bank cancelled an MSI purchase: a refund, and the installments left go on,
   // are charged at once, or are just not tracked anymore.
-  app.post('/schedules/:id/cancel-purchase', validator('param', requests.idParam), validator('json', requests.cancelPurchase), async (c) => {
+  app.post('/schedules/:id/cancel-purchase', validator('param', requests.idParam), validator('json', requests.cancelPurchase), async (c) => retryOnConflict(async () => {
     const result = await cancelPurchase(db, workspaceId, c.req.valid('param').id, c.req.valid('json'));
     return c.json(result satisfies Body<typeof responses.purchaseCancelled>, result.created ? 201 : 200);
-  });
+  }));
 
   // What is not paid yet will not be charged; what was paid stays.
-  app.post('/schedules/:id/cancel', validator('param', requests.idParam), async (c) => {
+  app.post('/schedules/:id/cancel', validator('param', requests.idParam), async (c) => retryOnConflict(async () => {
     return c.json({ cancelledOccurrences: await cancelSchedule(db, workspaceId, c.req.valid('param').id) } satisfies Body<typeof responses.scheduleCancelled>);
-  });
+  }));
 
   // Records a fixed charge the bank charged by itself, as it really happened.
-  app.post('/occurrences/:id/confirm', validator('param', requests.idParam), validator('json', requests.confirmOccurrence), async (c) => {
+  app.post('/occurrences/:id/confirm', validator('param', requests.idParam), validator('json', requests.confirmOccurrence), async (c) => retryOnConflict(async () => {
     const result = await confirmOccurrence(db, workspaceId, c.req.valid('param').id, c.req.valid('json'));
     return c.json(result satisfies Body<typeof responses.transactionPosted>, result.created ? 201 : 200);
-  });
+  }));
 
   app.get('/occurrences', validator('query', requests.occurrencesQuery), async (c) => {
     const { state, from, to } = c.req.valid('query');
@@ -193,10 +194,11 @@ async function closingDayOf(db: Database, workspaceId: string, accountId: string
   return account?.closing_day ?? null;
 }
 
-async function occurrenceIds(db: Database, scheduleId: string) {
+async function occurrenceIds(db: Database, workspaceId: string, scheduleId: string) {
   return db
     .selectFrom('schedule_occurrence')
     .select(['id', 'sequence_no as sequenceNo', 'state'])
+    .where('workspace_id', '=', workspaceId)
     .where('schedule_id', '=', scheduleId)
     .orderBy('sequence_no')
     .execute();

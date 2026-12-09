@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
 import { type Body, money, slug, validator } from '../http.ts';
+import { retryOnConflict } from '../db/writes.ts';
 import { uuidv7 } from '../ids.ts';
 import { createCycle, updateCycle } from '../ledger/card-cycles.ts';
 import { LedgerError } from '../ledger/errors.ts';
@@ -58,7 +59,7 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
   });
 
   // Creates a credit card and its liability ledger account. Idempotent by name.
-  app.post('/accounts', validator('json', requests.createCard), async (c) => {
+  app.post('/accounts', validator('json', requests.createCard), async (c) => retryOnConflict(async () => {
     const input = c.req.valid('json');
     const existing = await findCard(db, workspaceId, input.name, input.aliases);
     if (existing) return c.json({ ...existing, created: false } satisfies Body<typeof responses.cardCreated>, 200);
@@ -103,13 +104,13 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
       }
     });
     return c.json({ financialAccountId, ledgerAccountId, created: true } satisfies Body<typeof responses.cardCreated>, 201);
-  });
+  }));
 
   // Creates a card cycle. Idempotent by card and closing date.
-  app.post('/card-cycles', validator('json', requests.createCycle), async (c) => {
+  app.post('/card-cycles', validator('json', requests.createCycle), async (c) => retryOnConflict(async () => {
     const result = await createCycle(db, workspaceId, c.req.valid('json'));
     return c.json(result satisfies Body<typeof responses.cycleCreated>, result.created ? 201 : 200);
-  });
+  }));
 
   app.get('/accounts/:id', validator('param', requests.idParam), async (c) => {
     const card = await cardDetail(db, workspaceId, c.req.valid('param').id);
@@ -118,7 +119,7 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
 
   // Changes a card's terms, name, status, or aliases. Closing day and payment
   // window only shape the cycles created from now on; existing cycles keep theirs.
-  app.patch('/accounts/:id', validator('param', requests.idParam), validator('json', requests.updateCard), async (c) => {
+  app.patch('/accounts/:id', validator('param', requests.idParam), validator('json', requests.updateCard), async (c) => retryOnConflict(async () => {
     const id = c.req.valid('param').id;
     const input = c.req.valid('json');
     const current = await cardDetail(db, workspaceId, id);
@@ -138,7 +139,7 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
       }
       for (const a of input.removeAliases) {
         await trx.deleteFrom('account_alias')
-          .where('account_id', '=', id).where('alias', '=', a.alias).where('source_system', '=', a.sourceSystem).execute();
+          .where('workspace_id', '=', workspaceId).where('account_id', '=', id).where('alias', '=', a.alias).where('source_system', '=', a.sourceSystem).execute();
       }
       if (input.addAliases.length > 0) {
         const taken = await trx.selectFrom('account_alias').select(['alias', 'source_system'])
@@ -154,13 +155,13 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
       }
     });
     return c.json((await cardDetail(db, workspaceId, id))! satisfies Body<typeof responses.card>);
-  });
+  }));
 
   // New dates for a cycle, e.g. once the statement shows the real closing date.
-  app.patch('/card-cycles/:id', validator('param', requests.idParam), validator('json', requests.updateCycle), async (c) => {
+  app.patch('/card-cycles/:id', validator('param', requests.idParam), validator('json', requests.updateCycle), async (c) => retryOnConflict(async () => {
     const updated = await updateCycle(db, workspaceId, c.req.valid('param').id, c.req.valid('json'));
     return c.json(updated satisfies Body<typeof responses.cycleUpdated>);
-  });
+  }));
 
   // Use case 1: what is pending on each billing cycle of a card.
   app.get('/cards/:accountId/cycles', validator('param', requests.cardParam), async (c) => {
@@ -221,6 +222,7 @@ async function cardDetail(db: Database, workspaceId: string, id: string) {
   const aliases = await db
     .selectFrom('account_alias')
     .select(['alias', 'source_system'])
+    .where('workspace_id', '=', workspaceId)
     .where('account_id', '=', id)
     .orderBy('alias')
     .execute();

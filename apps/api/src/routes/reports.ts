@@ -220,6 +220,7 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
       .selectFrom('ledger_entry as e')
       .innerJoin('ledger_account as a', 'a.id', 'e.ledger_account_id')
       .select(['e.transaction_id', 'e.amount_atoms', 'e.category_id', 'a.role'])
+      .where('e.workspace_id', '=', workspaceId)
       .where('e.transaction_id', 'in', transactionIds)
       .where('e.card_cycle_id', 'is', null)
       .execute();

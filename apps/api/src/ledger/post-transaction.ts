@@ -1,5 +1,6 @@
 import type { TransactionType } from '@monedero/contract';
 import type { Database } from '../db/client.ts';
+import { retryOnConflict } from '../db/writes.ts';
 import { uuidv7 } from '../ids.ts';
 import { cycleFor } from './card-cycles.ts';
 import { LedgerError } from './errors.ts';
@@ -42,7 +43,6 @@ export function imbalance(entries: readonly Pick<EntryInput, 'amountAtoms'>[]): 
 }
 
 const CURRENCY = 'MXN';
-const MAX_ATTEMPTS = 3;
 
 /**
  * Posts a balanced transaction with its entries in one database transaction.
@@ -59,15 +59,7 @@ export async function postTransaction(
     throw new LedgerError('UNBALANCED', `Entries must sum to zero; they sum to ${difference} atoms`);
   }
 
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await attemptPost(db, workspaceId, input);
-    } catch (error) {
-      // DSQL reports optimistic-concurrency conflicts as serialization failures.
-      if (pgCode(error) === '40001' && attempt < MAX_ATTEMPTS) continue;
-      throw error;
-    }
-  }
+  return retryOnConflict(() => attemptPost(db, workspaceId, input));
 }
 
 async function attemptPost(

@@ -44,6 +44,7 @@ export async function reverseTransaction(db: Database, workspaceId: string, id: 
   const entries = await db
     .selectFrom('ledger_entry')
     .selectAll()
+    .where('workspace_id', '=', workspaceId)
     .where('transaction_id', '=', id)
     .orderBy('line_no')
     .execute();
@@ -147,6 +148,7 @@ export async function editTransaction(db: Database, workspaceId: string, id: str
     .selectFrom('ledger_entry as e')
     .innerJoin('ledger_account as a', 'a.id', 'e.ledger_account_id')
     .select(['e.id', 'e.line_no', 'e.category_id', 'a.account_class', 'a.role', 'a.financial_account_id'])
+    .where('e.workspace_id', '=', workspaceId)
     .where('e.transaction_id', '=', id)
     .execute();
   const changes = await Promise.all(lines.map(async (line) => {
@@ -173,7 +175,7 @@ export async function editTransaction(db: Database, workspaceId: string, id: str
   }));
 
   if (input.fulfillsOccurrenceId) {
-    const paysSomething = await db.selectFrom('schedule_occurrence').select('id').where('fulfilled_transaction_id', '=', id).executeTakeFirst();
+    const paysSomething = await db.selectFrom('schedule_occurrence').select('id').where('workspace_id', '=', workspaceId).where('fulfilled_transaction_id', '=', id).executeTakeFirst();
     if (paysSomething) throw new LedgerError('INVALID_EDIT', 'This transaction already pays a scheduled occurrence');
     if (header.reversal_of_id) throw new LedgerError('INVALID_EDIT', 'A reversal pays nothing');
     if (await findReversal(db, workspaceId, id)) throw new LedgerError('INVALID_EDIT', 'A reversed transaction pays nothing');
@@ -205,6 +207,7 @@ export async function editTransaction(db: Database, workspaceId: string, id: str
           ...(line.categoryId !== undefined ? { category_id: line.categoryId } : {}),
           ...(line.cardCycleId !== undefined ? { card_cycle_id: line.cardCycleId } : {}),
         })
+        .where('workspace_id', '=', workspaceId)
         .where('id', '=', entryId)
         .execute();
     }

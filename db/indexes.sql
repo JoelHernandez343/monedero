@@ -27,7 +27,7 @@ CREATE INDEX ASYNC ledger_entry_category_date_idx
 -- Entries of a card cycle: purchases and payments (card debt, use case 1).
 -- Finding the cycle for a date uses the unique (account_id, closes_on) key.
 CREATE INDEX ASYNC ledger_entry_card_cycle_idx
-  ON ledger_entry (card_cycle_id)
+  ON ledger_entry (workspace_id, card_cycle_id)
   WHERE card_cycle_id IS NOT NULL;
 
 -- Due work: fixed charges, MSI, and expected income (use case 4).

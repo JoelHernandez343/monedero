@@ -4,6 +4,15 @@ import { atoms, id, isoDate, month, positiveAtoms, transactionType } from './pri
 // Request bodies and query strings. The API validates with them (z.output, with
 // bigint amounts); clients build them as z.input, with amounts as strings.
 
+/** The largest smallint and integer of PostgreSQL, for counts and sequence numbers. */
+const SMALLINT = 32_767;
+const INTEGER = 2_147_483_647;
+/**
+ * The most rows one request writes at once: Aurora DSQL changes at most 3,000 rows
+ * in a transaction, and a schedule or a transaction is written in one.
+ */
+const MAX_ROWS = 1_000;
+
 /** Another name of an account in another system, e.g. the card's name in the workbook. */
 const alias = z.object({ alias: z.string().min(1), sourceSystem: z.string().min(1) });
 
@@ -69,7 +78,7 @@ export const postTransaction = z.object({
   merchantPartyId: id.optional(),
   note: z.string().optional(),
   idempotencyKey: z.string().min(1),
-  entries: z.array(entry).min(2, 'A transaction needs at least two entries'),
+  entries: z.array(entry).min(2, 'A transaction needs at least two entries').max(MAX_ROWS),
   fulfillsOccurrenceId: id.optional(),
 });
 
@@ -107,10 +116,6 @@ export const reverseTransaction = z.object({ description: z.string().min(1).opti
 /** Reverses a transaction and records its corrected version (a full new transaction). */
 export const correctTransaction = z.object({ transaction: postTransaction });
 
-/** The largest smallint and integer of PostgreSQL, for counts and sequence numbers. */
-const SMALLINT = 32_767;
-const INTEGER = 2_147_483_647;
-
 export const occurrence = z.object({
   sequenceNo: z.number().int().positive().max(INTEGER),
   dueOn: isoDate,
@@ -128,7 +133,7 @@ export const createSchedule = z.object({
   endsOn: isoDate.optional(),
   installment: z.object({
     totalAtoms: positiveAtoms,
-    installmentCount: z.number().int().positive().max(SMALLINT),
+    installmentCount: z.number().int().positive().max(MAX_ROWS),
   }).optional(),
   recurring: z.object({
     direction: z.enum(['INFLOW', 'OUTFLOW']),
@@ -145,7 +150,7 @@ export const createSchedule = z.object({
    * installment on its start date and the rest on the first day of each following
    * card cycle; a recurring rule's occurrences as time passes (see /schedules/sync).
    */
-  occurrences: z.array(occurrence).default([]),
+  occurrences: z.array(occurrence).max(MAX_ROWS).default([]),
 })
   .refine((s) => s.endsOn === undefined || s.endsOn >= s.startsOn, { message: 'endsOn must not be before startsOn', path: ['endsOn'] })
   .refine((s) => !s.installment || s.installment.totalAtoms >= BigInt(s.installment.installmentCount) * 100n,

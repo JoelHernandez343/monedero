@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { batches, retryOnConflict } from '../src/db/writes.ts';
 import { uuidv7 } from '../src/ids.ts';
 import { imbalance } from '../src/ledger/post-transaction.ts';
 import { newCycleDates } from '../src/ledger/card-cycles.ts';
@@ -22,6 +23,11 @@ describe('imbalance', () => {
 });
 
 describe('uuidv7', () => {
+  test('keeps increasing within the same millisecond', () => {
+    const ids = Array.from({ length: 5_000 }, () => uuidv7());
+    expect(ids.every((id, i) => i === 0 || (ids[i - 1] ?? '') < id)).toBe(true);
+  });
+
   test('has version 7 and the RFC 4122 variant', () => {
     expect(uuidv7()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   });
@@ -77,5 +83,43 @@ describe('installmentOccurrences', () => {
 
   test('charges the first on the purchase date and the next on the first day of each following cycle', () => {
     expect(installmentOccurrences('2027-03-10', 10_000_000n, 3, 5).map((o) => o.dueOn)).toEqual(['2027-03-10', '2027-04-06', '2027-05-06']);
+  });
+});
+
+describe('retryOnConflict', () => {
+  const conflict = Object.assign(new Error('could not serialize access'), { code: '40001' });
+  const failing = (times: number, error: Error) => {
+    let calls = 0;
+    const operation = async () => {
+      calls++;
+      if (calls <= times) throw error;
+      return 'done';
+    };
+    return { operation, calls: () => calls };
+  };
+
+  test('runs a write again when it lost a concurrency conflict', async () => {
+    const write = failing(2, conflict);
+    expect(await retryOnConflict(write.operation)).toBe('done');
+    expect(write.calls()).toBe(3);
+  });
+
+  test('gives up after four attempts', async () => {
+    const write = failing(10, conflict);
+    await expect(retryOnConflict(write.operation)).rejects.toThrow('serialize');
+    expect(write.calls()).toBe(4);
+  });
+
+  test('never repeats other errors', async () => {
+    const write = failing(1, new Error('unbalanced'));
+    await expect(retryOnConflict(write.operation)).rejects.toThrow('unbalanced');
+    expect(write.calls()).toBe(1);
+  });
+});
+
+describe('batches', () => {
+  test('splits rows into batches of at most the given size', () => {
+    expect(batches([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
+    expect(batches([], 2)).toEqual([]);
   });
 });
