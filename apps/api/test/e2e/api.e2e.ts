@@ -910,3 +910,47 @@ describe('simulations', () => {
     assert.deepEqual((await motorcycle()).plans, []);
   });
 });
+
+describe('people: shared purchases, obligations, and settlements', () => {
+  const SAM_PARTY = '00000000-0000-7000-8000-000000000102';
+  const transactionOf = async (key: string) => {
+    const summary = (await request('GET', '/transactions?limit=500&includeReversed=true')).body.find((t: { idempotency_key: string }) => t.idempotency_key === key);
+    return (await request('GET', `/transactions/${summary.id}`)).body;
+  };
+
+  test('split each installment of a shared MSI purchase', async () => {
+    const plan = await request('POST', '/schedules', {
+      type: 'INSTALLMENT', idempotencyKey: 'e2e:shared-drill', accountId: CARD_ACCOUNT, concept: 'Drill', status: 'ACTIVE', startsOn: '2028-01-10',
+      installment: { totalAtoms: mxn(600), installmentCount: 3, sharedWithPartyId: SAM_PARTY, shareNumerator: 1, shareDenominator: 2 },
+    });
+    assert.equal(plan.status, 201);
+    await request('POST', '/schedules/charge-due', { until: '2028-01-12' });
+    const first = await transactionOf(`schedule:${plan.body.scheduleId}#1`);
+    assert.deepEqual(first.entries.map((e: { ledger_account_id: string; amount_atoms: string }) => [e.ledger_account_id, e.amount_atoms]),
+      [[ACCOUNT.expense, mxn(100)], [ACCOUNT.samReceivable, mxn(100)], [ACCOUNT.card, mxn(-200)]]);
+  });
+
+  test('record what is owed to someone when it is due, without moving cash', async () => {
+    const created = await request('POST', '/schedules', {
+      type: 'RECURRING', idempotencyKey: 'e2e:allowance', accountId: DEBIT_ACCOUNT, concept: 'Allowance', status: 'ACTIVE', startsOn: '2028-01-01',
+      recurring: { direction: 'OUTFLOW', expectedAtoms: mxn(1_000), cadence: 'MONTHLY', expectedDay: 15, payeePartyId: SAM_PARTY },
+    });
+    assert.equal(created.status, 201);
+    await request('POST', '/schedules/sync', { until: '2028-01-31' });
+    const pending = (await request('GET', '/reports/pending?asOf=2028-01-20')).body;
+    assert.ok(pending.to_charge.some((o: { concept: string }) => o.concept === 'Allowance'));
+    assert.ok(!pending.to_pay_by_hand.some((o: { concept: string }) => o.concept === 'Allowance'));
+
+    await request('POST', '/schedules/charge-due', { until: '2028-01-20' });
+    const owed = await transactionOf(`schedule:${created.body.scheduleId}#1`);
+    assert.deepEqual([owed.transaction_type, owed.effective_date], ['OBLIGATION_RECOGNITION', '2028-01-15']);
+    assert.deepEqual(owed.entries.map((e: { ledger_account_id: string; amount_atoms: string }) => [e.ledger_account_id, e.amount_atoms]),
+      [[ACCOUNT.expense, mxn(1_000)], [ACCOUNT.samReceivable, mxn(-1_000)]]);
+
+    const income = await request('POST', '/schedules', {
+      type: 'RECURRING', idempotencyKey: 'e2e:bad-payee', accountId: DEBIT_ACCOUNT, concept: 'Bad', status: 'ACTIVE', startsOn: '2028-01-01',
+      recurring: { direction: 'INFLOW', expectedAtoms: mxn(1), cadence: 'MONTHLY', payeePartyId: SAM_PARTY },
+    });
+    assert.equal(income.status, 400);
+  });
+});

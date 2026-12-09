@@ -80,6 +80,7 @@ export async function activeRules(db: Database, workspaceId: string) {
     .select([
       's.id', 's.concept', 's.starts_on', 's.ends_on', 's.account_id', 's.scenario_id', 'f.stable_name as account', 'f.account_type',
       'r.direction', 'r.cadence', 'r.expected_day', 'r.expected_amount_atoms',
+      'r.shared_with_party_id', 'r.share_numerator', 'r.share_denominator', 'r.payee_party_id',
     ])
     .where('s.workspace_id', '=', workspaceId)
     .where('s.status', '=', 'ACTIVE')
@@ -128,10 +129,14 @@ export function occurrenceQuery(db: Database, workspaceId: string) {
     .innerJoin('financial_account as f', 'f.id', 's.account_id')
     .leftJoin('recurring_rule as r', 'r.schedule_id', 's.id')
     .leftJoin('installment_plan as i', 'i.schedule_id', 's.id')
-    .select([
+    .select((eb) => [
       'o.id', 'o.schedule_id', 'o.sequence_no', 'o.due_on', 'o.expected_amount_atoms', 'o.state', 'o.fulfilled_transaction_id', 'o.attempt',
       's.schedule_type', 's.concept', 's.status as schedule_status', 's.scenario_id', 'f.stable_name as account', 'f.id as account_id', 'f.account_type',
-      'r.direction', 'r.auto_pay', 'r.shared_with_party_id', 'r.share_numerator', 'r.share_denominator', 'i.installment_count',
+      'r.direction', 'r.auto_pay', 'r.payee_party_id', 'i.installment_count',
+      // A plan's share, whether it is a fixed charge or an MSI purchase.
+      eb.fn.coalesce('r.shared_with_party_id', 'i.shared_with_party_id').as('shared_with_party_id'),
+      eb.fn.coalesce('r.share_numerator', 'i.share_numerator').as('share_numerator'),
+      eb.fn.coalesce('r.share_denominator', 'i.share_denominator').as('share_denominator'),
     ])
     .where('o.workspace_id', '=', workspaceId)
     .orderBy('o.due_on')
@@ -221,7 +226,31 @@ function chargeRequest(
 }
 
 /** A fixed charge the bank charges by itself: recorded once confirmed, not on its own. */
-export const toConfirm = (o: Row) => o.schedule_type === 'RECURRING' && o.direction === 'OUTFLOW' && o.auto_pay === true;
+export const toConfirm = (o: Row) => o.schedule_type === 'RECURRING' && o.direction === 'OUTFLOW' && o.auto_pay === true && o.payee_party_id === null;
+
+/** What charge-due records by itself: MSI installments, and what is owed to someone. */
+export const recordedByChargeDue = (o: Row) => o.schedule_type === 'INSTALLMENT' || o.payee_party_id !== null;
+
+/**
+ * An obligation to someone, recognized when due: an expense of yours owed to
+ * them, with no cash moving until it is settled.
+ */
+function obligationRequest(catalog: ChargeCatalog, o: Row, payeePartyId: string): PostTransactionInput {
+  const expense = found(catalog.accounts.find((a) => a.code === 'expense:general'), 'no expense:general account');
+  const payee = found(catalog.accounts.find((a) => a.role === 'RECEIVABLE' && a.party_id === payeePartyId), `no account for whoever ${o.concept} is owed to`);
+  const category = found(catalog.categories.find((c) => c.code === 'FIXED'), 'no FIXED category');
+  return {
+    type: 'OBLIGATION_RECOGNITION',
+    effectiveDate: o.due_on,
+    description: `${o.concept} · ${o.due_on}`,
+    idempotencyKey: chargeKey(o.schedule_id, o.sequence_no, o.attempt),
+    fulfillsOccurrenceId: o.id,
+    entries: [
+      { ledgerAccountId: expense.id, amountAtoms: o.expected_amount_atoms, categoryId: category.id },
+      { ledgerAccountId: payee.id, amountAtoms: -o.expected_amount_atoms },
+    ],
+  };
+}
 
 /**
  * Creates what is missing up to `until` and charges the MSI installments due.
@@ -236,16 +265,17 @@ export async function chargeDue(db: Database, workspaceId: string, until: string
     .where('s.scenario_id', 'is', null)
     .where('o.due_on', '<=', until)
     .execute();
-  const installments = due.filter((o) => o.schedule_type === 'INSTALLMENT');
   const catalog = await chargeCatalog(db, workspaceId);
 
   const charged = [];
   // One at a time: charges of one card share its cycles.
-  for (const o of installments) {
-    const request = chargeRequest(catalog, o, { financialAccountId: o.account_id, date: o.due_on, amountAtoms: o.expected_amount_atoms });
+  for (const o of due.filter(recordedByChargeDue)) {
+    const request = o.payee_party_id
+      ? obligationRequest(catalog, o, o.payee_party_id)
+      : chargeRequest(catalog, o, { financialAccountId: o.account_id, date: o.due_on, amountAtoms: o.expected_amount_atoms });
     charged.push({ occurrence: o, ...await postTransaction(db, workspaceId, request) });
   }
-  return { generated, charged, waiting: due.filter((o) => o.schedule_type !== 'INSTALLMENT') };
+  return { generated, charged, waiting: due.filter((o) => !recordedByChargeDue(o)) };
 }
 
 /**
@@ -261,7 +291,7 @@ export async function confirmOccurrence(db: Database, workspaceId: string, id: s
     if (recorded && recorded === o.fulfilled_transaction_id) return { transactionId: recorded, created: false };
     throw new LedgerError('OCCURRENCE_NOT_SCHEDULED', `Occurrence ${id} is not scheduled`);
   }
-  if (o.direction !== 'OUTFLOW') throw new LedgerError('INVALID_SCHEDULE', 'Only a fixed charge can be confirmed');
+  if (o.direction !== 'OUTFLOW' || o.payee_party_id) throw new LedgerError('INVALID_SCHEDULE', 'Only a fixed charge can be confirmed');
   if (o.scenario_id) throw new LedgerError('INVALID_SCENARIO', 'A simulated charge is never confirmed: accept its scenario first');
   const request = chargeRequest(await chargeCatalog(db, workspaceId), o, {
     financialAccountId: input.accountId ?? o.account_id,

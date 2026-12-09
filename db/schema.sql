@@ -195,7 +195,8 @@ create table financial_transaction (
   transaction_type text not null check (transaction_type in
     ('PURCHASE', 'INCOME', 'YIELD', 'CARD_PAYMENT', 'REIMBURSEMENT',
      'CASH_EXPENSE', 'ENVELOPE_TRANSFER', 'REFUND', 'CORRECTION',
-     'REWARD_REDEMPTION', 'OPENING_BALANCE', 'OBLIGATION_RECOGNITION')),
+     'REWARD_REDEMPTION', 'OPENING_BALANCE', 'OBLIGATION_RECOGNITION',
+     'SETTLEMENT')),
   status text not null check (status in ('DRAFT', 'POSTED')),
   reality text not null check (reality in ('ACTUAL', 'SCENARIO')),
   scenario_id uuid,
@@ -316,9 +317,20 @@ create table installment_plan (
   rounding_mode text not null check (rounding_mode in
     ('HALF_EVEN', 'HALF_UP', 'LAST_ABSORBS')),
   cancellation_transaction_id uuid,
+  -- Optional share of each installment owed by another party.
+  shared_with_party_id uuid,
+  share_numerator smallint,
+  share_denominator smallint,
+  check ((shared_with_party_id is null) = (share_denominator is null)),
+  check ((share_numerator is null) = (share_denominator is null)),
+  check (share_denominator is null
+    or (share_denominator > 0
+        and share_numerator between 1 and share_denominator)),
   foreign key (workspace_id, schedule_id) references schedule (workspace_id, id),
   foreign key (workspace_id, cancellation_transaction_id)
-    references financial_transaction (workspace_id, id)
+    references financial_transaction (workspace_id, id),
+  foreign key (workspace_id, shared_with_party_id)
+    references party (workspace_id, id)
 );
 
 create table recurring_rule (
@@ -335,14 +347,19 @@ create table recurring_rule (
   shared_with_party_id uuid,
   share_numerator smallint,
   share_denominator smallint,
+  -- An obligation to another party (e.g. a fortnightly allowance): each occurrence
+  -- is owed to them, not charged to an account; paying them settles it.
+  payee_party_id uuid,
   check ((shared_with_party_id is null) = (share_denominator is null)),
   check ((share_numerator is null) = (share_denominator is null)),
   check (share_denominator is null
     or (share_denominator > 0
         and share_numerator between 1 and share_denominator)),
+  check (payee_party_id is null or (direction = 'OUTFLOW' and shared_with_party_id is null)),
   foreign key (workspace_id, schedule_id) references schedule (workspace_id, id),
   foreign key (workspace_id, shared_with_party_id)
-    references party (workspace_id, id)
+    references party (workspace_id, id),
+  foreign key (workspace_id, payee_party_id) references party (workspace_id, id)
 );
 
 create table schedule_occurrence (

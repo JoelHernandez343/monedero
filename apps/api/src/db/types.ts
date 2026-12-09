@@ -92,6 +92,9 @@ export interface InstallmentPlan {
   installment_count: number;
   rounding_mode: string;
   schedule_id: string;
+  share_denominator: number | null;
+  share_numerator: number | null;
+  shared_with_party_id: string | null;
   total_amount_atoms: bigint;
   workspace_id: string;
 }
@@ -144,6 +147,7 @@ export interface RecurringRule {
   direction: string;
   expected_amount_atoms: bigint;
   expected_day: number | null;
+  payee_party_id: string | null;
   schedule_id: string;
   share_denominator: number | null;
   share_numerator: number | null;

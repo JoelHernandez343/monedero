@@ -134,6 +134,10 @@ export const createSchedule = z.object({
   installment: z.object({
     totalAtoms: positiveAtoms,
     installmentCount: z.number().int().positive().max(MAX_ROWS),
+    /** Someone who owes a share of each installment, e.g. half. */
+    sharedWithPartyId: id.optional(),
+    shareNumerator: z.number().int().positive().max(SMALLINT).optional(),
+    shareDenominator: z.number().int().positive().max(SMALLINT).optional(),
   }).optional(),
   recurring: z.object({
     direction: z.enum(['INFLOW', 'OUTFLOW']),
@@ -144,6 +148,11 @@ export const createSchedule = z.object({
     sharedWithPartyId: id.optional(),
     shareNumerator: z.number().int().positive().max(SMALLINT).optional(),
     shareDenominator: z.number().int().positive().max(SMALLINT).optional(),
+    /**
+     * An obligation to someone (e.g. a fortnightly allowance): each occurrence is
+     * owed to them, recorded by charge-due, and settled by paying them.
+     */
+    payeePartyId: id.optional(),
   }).optional(),
   /**
    * Leave empty to let the API schedule them: an installment plan's first
@@ -157,12 +166,14 @@ export const createSchedule = z.object({
   .refine((s) => s.endsOn === undefined || s.endsOn >= s.startsOn, { message: 'endsOn must not be before startsOn', path: ['endsOn'] })
   .refine((s) => !s.installment || s.installment.totalAtoms >= BigInt(s.installment.installmentCount) * 100n,
     { message: 'Each installment needs at least a cent', path: ['installment', 'totalAtoms'] })
-  .refine((s) => {
-    const share = [s.recurring?.sharedWithPartyId, s.recurring?.shareNumerator, s.recurring?.shareDenominator];
+  .refine((s) => [s.recurring, s.installment].every((part) => {
+    const share = [part?.sharedWithPartyId, part?.shareNumerator, part?.shareDenominator];
     return share.every((value) => value === undefined) || share.every((value) => value !== undefined);
-  }, { message: 'A share needs sharedWithPartyId, shareNumerator, and shareDenominator', path: ['recurring'] })
-  .refine((s) => (s.recurring?.shareNumerator ?? 0) <= (s.recurring?.shareDenominator ?? 0),
-    { message: 'shareNumerator cannot exceed shareDenominator', path: ['recurring', 'shareNumerator'] })
+  }), { message: 'A share needs sharedWithPartyId, shareNumerator, and shareDenominator' })
+  .refine((s) => [s.recurring, s.installment].every((part) => (part?.shareNumerator ?? 0) <= (part?.shareDenominator ?? 0)),
+    { message: 'shareNumerator cannot exceed shareDenominator' })
+  .refine((s) => !s.recurring?.payeePartyId || (s.recurring.direction === 'OUTFLOW' && !s.recurring.sharedWithPartyId),
+    { message: 'An obligation to someone is an outflow and is not shared', path: ['recurring', 'payeePartyId'] })
   .refine((s) => new Set(s.occurrences.map((o) => o.sequenceNo)).size === s.occurrences.length,
     { message: 'Each occurrence needs its own sequenceNo', path: ['occurrences'] });
 

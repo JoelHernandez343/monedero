@@ -71,6 +71,9 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
           installment_count: input.installment.installmentCount,
           // Installments are split in whole cents and the last absorbs the rest.
           rounding_mode: 'LAST_ABSORBS',
+          shared_with_party_id: input.installment.sharedWithPartyId ?? null,
+          share_numerator: input.installment.shareNumerator ?? null,
+          share_denominator: input.installment.shareDenominator ?? null,
         }).execute();
       }
       if (input.recurring) {
@@ -86,6 +89,7 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
           shared_with_party_id: r.sharedWithPartyId ?? null,
           share_numerator: r.shareNumerator ?? null,
           share_denominator: r.shareDenominator ?? null,
+          payee_party_id: r.payeePartyId ?? null,
         }).execute();
       }
       if (input.occurrences.length > 0) {

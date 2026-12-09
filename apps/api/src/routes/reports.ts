@@ -8,7 +8,7 @@ import { retryOnConflict } from '../db/writes.ts';
 import { budgetReport, budgetRules, monthOf, setBudget } from '../ledger/budget.ts';
 import { cycleTotals, emptyTotals, subtotals } from '../ledger/cycle-totals.ts';
 import { projection } from '../ledger/projection.ts';
-import { occurrenceBody, occurrenceQuery, toConfirm } from '../ledger/schedules.ts';
+import { occurrenceBody, occurrenceQuery, recordedByChargeDue, toConfirm } from '../ledger/schedules.ts';
 
 /** A budget month as the contract sends it. */
 const budgetMonthBody = (b: { month: string; target: bigint; spent: bigint; remaining: bigint; total: bigint; alert: bigint; paysOn: string | null }) => ({
@@ -162,9 +162,9 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
       statements: cycles.filter((cycle) => -cycle.net_atoms >= 100n).map((cycle) => ({
         cycle_id: cycle.id, card: cycle.stable_name, closes_on: cycle.closes_on, due_on: cycle.due_on, pending_atoms: money(-cycle.net_atoms),
       })),
-      to_charge: due.filter((o) => o.schedule_type === 'INSTALLMENT').map(occurrenceBody),
+      to_charge: due.filter(recordedByChargeDue).map(occurrenceBody),
       to_confirm: due.filter(toConfirm).map(occurrenceBody),
-      to_pay_by_hand: due.filter((o) => o.schedule_type === 'RECURRING' && o.direction === 'OUTFLOW' && !toConfirm(o)).map(occurrenceBody),
+      to_pay_by_hand: due.filter((o) => o.schedule_type === 'RECURRING' && o.direction === 'OUTFLOW' && !toConfirm(o) && !recordedByChargeDue(o)).map(occurrenceBody),
     } satisfies Body<typeof responses.pendingReport>);
   });
 

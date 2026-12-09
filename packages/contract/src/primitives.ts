@@ -26,7 +26,7 @@ export const id = z.uuid();
 export const TRANSACTION_TYPES = [
   'PURCHASE', 'INCOME', 'YIELD', 'CARD_PAYMENT', 'REIMBURSEMENT',
   'CASH_EXPENSE', 'ENVELOPE_TRANSFER', 'REFUND', 'CORRECTION',
-  'REWARD_REDEMPTION', 'OPENING_BALANCE', 'OBLIGATION_RECOGNITION',
+  'REWARD_REDEMPTION', 'OPENING_BALANCE', 'OBLIGATION_RECOGNITION', 'SETTLEMENT',
 ] as const;
 export const transactionType = z.enum(TRANSACTION_TYPES);
 export type TransactionType = z.infer<typeof transactionType>;
