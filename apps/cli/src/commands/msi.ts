@@ -5,18 +5,20 @@ import { formatAtoms } from '../money.ts';
 import { CANCEL_MODES, cancellablePlans, cancellationPreview, cards, fixedCharge, loadCatalog, msiPurchase, purchaseCancellation, scheduleAccounts } from '../movements.ts';
 import { emit } from '../output.ts';
 import { amountOption, choose, subcommand } from './movement.ts';
+import { scenarioId } from './scenario.tsx';
 
 const msiUsage = `Usage: monedero msi add --card NAME --concept TEXT --total AMOUNT --installments N
-                        [--date YYYY-MM-DD] [--key KEY] [--json]
+                        [--date YYYY-MM-DD] [--scenario NAME] [--key KEY] [--json]
 
 A purchase on interest-free installments. The first installment is charged on the
 purchase date, the rest on the first day of each following card cycle, when
-\`monedero schedules charge\` runs.`;
+\`monedero schedules charge\` runs. With --scenario it is only simulated (see
+\`monedero scenario\`); a single installment simulates a one-time purchase.`;
 
 const add = subcommand('add', msiUsage, async (args, output) => {
   const { values } = parse(args, {
     card: { type: 'string' }, concept: { type: 'string' }, total: { type: 'string' }, installments: { type: 'string' },
-    date: { type: 'string' }, key: { type: 'string' },
+    date: { type: 'string' }, key: { type: 'string' }, scenario: { type: 'string' },
   }, msiUsage);
   const card = choose(cards(await loadCatalog()), required(values.card, '--card', msiUsage), 'card');
   const request = msiPurchase({
@@ -26,12 +28,13 @@ const add = subcommand('add', msiUsage, async (args, output) => {
     installments: required(positiveIntOption(values.installments, '--installments'), '--installments', msiUsage),
     date: dateOption(values.date, '--date') ?? today(),
     key: values.key,
+    scenarioId: values.scenario === undefined ? undefined : await scenarioId(values.scenario),
   });
   const created = await api.createSchedule(request);
   const due = (await api.occurrences()).filter((o) => o.schedule_id === created.scheduleId);
   emit({ ...created, installments: due }, output, (r) => [
     '',
-    `  ${r.created ? 'Created' : 'Already created'}: ${request.concept} on ${card.label}, ${formatAtoms(BigInt(request.installment!.totalAtoms))} in ${due.length} installments`,
+    `  ${r.created ? 'Created' : 'Already created'}: ${request.concept} on ${card.label}, ${formatAtoms(BigInt(request.installment!.totalAtoms))} in ${r.occurrences.length} installments${values.scenario ? ` (simulated in ${values.scenario})` : ''}`,
     ...due.map((o) => `    ${String(o.sequence_no).padStart(2)}. ${o.due_on}  ${formatAtoms(o.expected_atoms)}`),
     '',
   ].join('\n'));
@@ -72,18 +75,21 @@ export const msi: Command = {
 };
 
 const fixedUsage = `Usage: monedero fixed add --account NAME --concept TEXT --amount AMOUNT [--day N] [--auto-pay]
-                          [--shared-with NAME [--share 1/2]] [--from YYYY-MM-DD] [--key KEY] [--json]
+                          [--shared-with NAME [--share 1/2]] [--from YYYY-MM-DD] [--scenario NAME]
+                          [--key KEY] [--json]
 
 A monthly fixed charge. With --auto-pay the bank charges it to the account by
 itself: confirm it once it did (schedules confirm NAME). Without it, it waits for
 you to pay it with any account (expense add --pays NAME).
   --shared-with   someone who pays part of it (default share: 1/2)
-  --from          first month it applies (default: tomorrow)`;
+  --from          first month it applies (default: tomorrow)
+  --scenario      only simulated, in that scenario (see monedero scenario)`;
 
 export const fixed = subcommand('add', fixedUsage, async (args, output) => {
   const { values } = parse(args, {
     account: { type: 'string' }, concept: { type: 'string' }, amount: { type: 'string' }, day: { type: 'string' },
     'auto-pay': { type: 'boolean' }, 'shared-with': { type: 'string' }, share: { type: 'string' }, from: { type: 'string' }, key: { type: 'string' },
+    scenario: { type: 'string' },
   }, fixedUsage);
   const catalog = await loadCatalog();
   const account = choose(scheduleAccounts(catalog), required(values.account, '--account', fixedUsage), 'account');
@@ -101,7 +107,8 @@ export const fixed = subcommand('add', fixedUsage, async (args, output) => {
     sharedWith: party ? { partyId: party.id, numerator: numerator!, denominator: denominator! } : undefined,
     startsOn: dateOption(values.from, '--from') ?? addDays(today(), 1),
     key: values.key,
+    scenarioId: values.scenario === undefined ? undefined : await scenarioId(values.scenario),
   });
   const created = await api.createSchedule(request);
-  emit(created, output, (r) => `\n  ${r.created ? 'Created' : 'Already created'}: ${request.concept}, ${formatAtoms(BigInt(request.recurring!.expectedAtoms))} a month on ${account.label}${request.recurring!.autoPay ? ' (charged by the bank; confirm it)' : ' (paid by hand)'}\n`);
+  emit(created, output, (r) => `\n  ${r.created ? 'Created' : 'Already created'}: ${request.concept}, ${formatAtoms(BigInt(request.recurring!.expectedAtoms))} a month on ${account.label}${values.scenario ? ` (simulated in ${values.scenario})` : request.recurring!.autoPay ? ' (charged by the bank; confirm it)' : ' (paid by hand)'}\n`);
 });

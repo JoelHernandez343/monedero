@@ -42,6 +42,10 @@ function date(values: Values): string {
 const common = (values: Values) => ({ date: date(values), description: values.description });
 
 const DATE: Field = { name: 'date', label: 'Date', kind: 'date' };
+/** A plan only simulated in a scenario, created if new (see monedero scenario). */
+const SCENARIO: Field = { name: 'scenario', label: 'Simulate in', kind: 'text', placeholder: '(empty: real) scenario name' };
+const scenarioOf = async (values: Values) => (values.scenario?.trim() ? (await api.createScenario({ name: values.scenario.trim() })).scenarioId : undefined);
+const simulatedNote = (values: Values) => (values.scenario?.trim() ? ` (simulated in ${values.scenario.trim()})` : '');
 const DESCRIPTION: Field = { name: 'description', label: 'Description', kind: 'text', placeholder: '(optional)' };
 
 /** A select of cash accounts, only when there is more than one to choose from. */
@@ -499,6 +503,7 @@ export function MsiForm({ onDone }: { onDone: Done }) {
         { name: 'total', label: 'Total', kind: 'amount' },
         { name: 'installments', label: 'Installments', kind: 'text', placeholder: 'e.g. 12' },
         DATE,
+        SCENARIO,
       ]}
       values={values}
       onChange={setValues}
@@ -507,10 +512,11 @@ export function MsiForm({ onDone }: { onDone: Done }) {
         if (!values.concept?.trim()) throw new Error('Give a concept');
         const request = msiPurchase({
           card: pickChoice(cards(data), values.card)!, concept: values.concept.trim(), totalAtoms: amount(values, 'total'),
-          installments: Number(values.installments), date: date(values), key,
+          installments: Number(values.installments), date: date(values), key, scenarioId: await scenarioOf(values),
         });
         const created = await api.createSchedule(request);
-        return `${created.created ? 'Created' : 'Already created'}: ${request.concept}, ${created.occurrences.length} installments (charged by "Charge what is due")`;
+        const charged = values.scenario?.trim() ? simulatedNote(values) : ' (charged by "Charge what is due")';
+        return `${created.created ? 'Created' : 'Already created'}: ${request.concept}, ${created.occurrences.length} installments${charged}`;
       }}
     />
   );
@@ -533,6 +539,7 @@ export function FixedChargeForm({ onDone }: { onDone: Done }) {
         { name: 'autoPay', label: 'Charged', kind: 'select', options: [{ id: 'yes', label: 'automatically' }, { id: 'no', label: 'by hand (I pay it with any account)' }] },
         { name: 'shared', label: 'Shared with', kind: 'select', options: people },
         ...(values.shared ? [{ name: 'share', label: 'Their share', kind: 'text', placeholder: '1/2' } as Field] : []),
+        SCENARIO,
       ]}
       values={values}
       onChange={setValues}
@@ -549,9 +556,10 @@ export function FixedChargeForm({ onDone }: { onDone: Done }) {
           sharedWith: values.shared ? { partyId: values.shared, numerator: numerator ?? 1, denominator: denominator ?? 2 } : undefined,
           startsOn: addDays(today(), 1),
           key,
+          scenarioId: await scenarioOf(values),
         });
         const created = await api.createSchedule(request);
-        return `${created.created ? 'Created' : 'Already created'}: ${request.concept}`;
+        return `${created.created ? 'Created' : 'Already created'}: ${request.concept}${simulatedNote(values)}`;
       }}
     />
   );

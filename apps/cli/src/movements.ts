@@ -274,10 +274,17 @@ export function corrected(original: TransactionDetail, change: { amountAtoms?: b
 /** Accounts a schedule can charge: cards and cash accounts, by their financial account. */
 export const scheduleAccounts = (catalog: Catalog) => [...cards(catalog), ...cashAccounts(catalog)];
 
-/** A purchase on interest-free installments: the API schedules them from the card's cycles. */
-export function msiPurchase(m: { card: CardChoice; concept: string; totalAtoms: bigint; installments: number; date: string; key?: string | undefined }): CreateScheduleInput {
+/**
+ * A purchase on interest-free installments: the API schedules them from the card's
+ * cycles. In a scenario it is simulated, and a single installment simulates a
+ * one-time purchase.
+ */
+export function msiPurchase(m: {
+  card: CardChoice; concept: string; totalAtoms: bigint; installments: number; date: string; key?: string | undefined; scenarioId?: string | undefined;
+}): CreateScheduleInput {
   positive(m.totalAtoms, 'The total');
-  if (!Number.isInteger(m.installments) || m.installments < 2) throw new Error('An MSI purchase needs at least 2 installments');
+  const fewest = m.scenarioId ? 1 : 2;
+  if (!Number.isInteger(m.installments) || m.installments < fewest) throw new Error(`An MSI purchase needs at least ${fewest} installments`);
   return {
     type: 'INSTALLMENT',
     idempotencyKey: m.key ?? `cli:${randomUUID()}`,
@@ -286,12 +293,16 @@ export function msiPurchase(m: { card: CardChoice; concept: string; totalAtoms: 
     status: 'ACTIVE',
     startsOn: m.date,
     installment: { totalAtoms: String(m.totalAtoms), installmentCount: m.installments },
+    ...(m.scenarioId ? { scenarioId: m.scenarioId } : {}),
   };
 }
 
-/** A monthly fixed charge. Automatic ones are charged by charge-due; the rest wait to be paid by hand. */
+/**
+ * A monthly fixed charge. Automatic ones are confirmed once the bank charged them;
+ * the rest wait to be paid by hand. In a scenario it is simulated.
+ */
 export function fixedCharge(m: {
-  account: { financialAccountId: string }; concept: string; amountAtoms: bigint; day?: number | undefined; autoPay: boolean;
+  account: { financialAccountId: string }; concept: string; amountAtoms: bigint; day?: number | undefined; autoPay: boolean; scenarioId?: string | undefined;
   sharedWith?: { partyId: string; numerator: number; denominator: number } | undefined; startsOn: string; key?: string | undefined;
 }): CreateScheduleInput {
   positive(m.amountAtoms);
@@ -309,6 +320,7 @@ export function fixedCharge(m: {
       ...(m.day ? { expectedDay: m.day } : {}),
       ...(m.sharedWith ? { sharedWithPartyId: m.sharedWith.partyId, shareNumerator: m.sharedWith.numerator, shareDenominator: m.sharedWith.denominator } : {}),
     },
+    ...(m.scenarioId ? { scenarioId: m.scenarioId } : {}),
   };
 }
 

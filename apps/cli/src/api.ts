@@ -5,12 +5,12 @@
 // The CLI never touches the database.
 import {
   type CreateCardInput, type CreateCycleInput, type PostTransactionInput, responses,
-  type CancelPurchaseInput, type ConfirmOccurrenceInput, type SetBudgetInput, type CorrectTransactionInput, type CreateScheduleInput as ScheduleInput, type EditTransactionInput, type UpdateCardInput, type UpdateCycleInput,
+  type CancelPurchaseInput, type ConfirmOccurrenceInput, type CreateScenarioInput, type SetBudgetInput, type CorrectTransactionInput, type CreateScheduleInput as ScheduleInput, type EditTransactionInput, type UpdateCardInput, type UpdateCycleInput,
 } from '@monedero/contract';
 
 export type {
   Account, Balance, Card, CardCycle, ChargeDueResult, Occurrence, PendingReport, CashReportRow, Category, DebtReportRow, Envelope, LedgerAccount, Party, ScheduleSummary,
-  Budget, BudgetMonth, Projection, Spending, TransactionDetail, TransactionSummary,
+  Budget, BudgetMonth, Projection, Scenario, Spending, TransactionDetail, TransactionSummary,
 } from '@monedero/contract';
 
 export class ApiError extends Error {
@@ -74,7 +74,14 @@ export const api = {
   budgets: () => call('GET', '/budgets', responses.budget.array()),
   setBudget: (body: SetBudgetInput) => call('POST', '/budgets', responses.budgetSet, body),
   budgetReport: (from: string, to: string) => call('GET', `/reports/budget${query({ from, to })}`, responses.budgetMonth.array()),
-  projection: (asOf: string, until?: string) => call('GET', `/reports/projection${query({ asOf, until })}`, responses.projection),
+  /** `scenarios`: "active" (default), "none", or scenario ids separated by commas. */
+  projection: (asOf: string, until?: string, scenarios?: string) =>
+    call('GET', `/reports/projection${query({ asOf, until, scenarios })}`, responses.projection),
+  scenarios: () => call('GET', '/scenarios', responses.scenario.array()),
+  createScenario: (body: CreateScenarioInput) => call('POST', '/scenarios', responses.scenarioCreated, body),
+  acceptScenario: (id: string) => call('POST', `/scenarios/${id}/accept`, responses.scenarioUpdated, {}),
+  archiveScenario: (id: string) => call('POST', `/scenarios/${id}/archive`, responses.scenarioUpdated, {}),
+  activateScenario: (id: string) => call('POST', `/scenarios/${id}/activate`, responses.scenarioUpdated, {}),
   debtReport: () => call('GET', '/reports/debt', responses.debtReportRow.array()),
 
   createCard: (body: CreateCardInput) => call('POST', '/accounts', responses.cardCreated, body),

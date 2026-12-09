@@ -170,6 +170,8 @@ describe('fixed charges', () => {
     expect(msiPurchase({ card, concept: 'Phone', totalAtoms: 10n, installments: 3, date: '2027-03-10' }))
       .toMatchObject({ type: 'INSTALLMENT', accountId: id(201), startsOn: '2027-03-10', installment: { totalAtoms: '10', installmentCount: 3 } });
     expect(() => msiPurchase({ card, concept: 'Phone', totalAtoms: 10n, installments: 1, date: '2027-03-10' })).toThrow('at least 2');
+    // Simulated: a single installment is a one-time purchase.
+    expect(msiPurchase({ card, concept: 'Motorcycle', totalAtoms: 10n, installments: 1, date: '2027-03-10', scenarioId: id(950) }).scenarioId).toBe(id(950));
     expect(fixedCharge({ account: card, concept: 'Music', amountAtoms: 200n, day: 15, autoPay: true, sharedWith: { partyId: id(102), numerator: 1, denominator: 2 }, startsOn: '2027-03-01' }).recurring)
       .toEqual({ direction: 'OUTFLOW', cadence: 'MONTHLY', expectedAtoms: '200', autoPay: true, expectedDay: 15, sharedWithPartyId: id(102), shareNumerator: 1, shareDenominator: 2 });
   });

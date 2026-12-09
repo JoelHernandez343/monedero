@@ -26,6 +26,7 @@ Usage:
   monedero fortnight status        What is pending when a fortnight starts
   monedero projection              Statements and fortnights to come, until the last MSI
   monedero budget                  Discretionary spending and totals by month; budget set changes it
+  monedero scenario                Simulations: hypothetical MSI and fixed charges for the projection
   monedero migrate <step>          Spreadsheet migration: import, compare, export
 
   monedero <command> --help        Options of a command
@@ -55,6 +56,7 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
   fortnight: async () => (await import('./commands/fortnight.tsx')).fortnight,
   projection: async () => (await import('./commands/projection.tsx')).projection,
   budget: async () => (await import('./commands/budget.tsx')).budget,
+  scenario: async () => (await import('./commands/scenario.tsx')).scenario,
   fixed: async () => (await import('./commands/msi.ts')).fixed,
   migrate: async () => (await import('./commands/migrate/index.ts')).migrate,
 };
