@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Box, Text, useInput } from 'ink';
-import { api, type Balance, type DebtReportRow, type ScheduleSummary } from '../api.ts';
+import { api, type Balance, type DebtReportRow, type Projection, type ScheduleSummary } from '../api.ts';
 import { addMonths, today } from '../dates.ts';
 import { formatAtoms } from '../money.ts';
 import { loadCatalog } from '../movements.ts';
@@ -41,15 +41,20 @@ const owed = (b: Balance) => -BigInt(b.balance_atoms);
 export function BalancesView() {
   const cash = useApi(() => api.cashReport(), []);
   const accounts = useApi(() => api.accounts(), []);
+  const projection = useApi(() => api.projection(today()), []);
   const cardName = (b: Balance) => accounts.data?.find((a) => a.ledger_account_id === b.id)?.stable_name ?? b.code;
   const rows = cash.data ?? [];
+  // After the last date with movements come the fortnights to come.
+  const fortnights = projection.data?.fortnights ?? [];
+  const last = rows.length + fortnights.length - 1;
   const [chosen, setChosen] = useState<number>();
-  const index = Math.min(chosen ?? rows.length - 1, rows.length - 1);
+  const index = Math.min(chosen ?? rows.length - 1, last);
   const row = rows[index];
+  const fortnight = index >= rows.length ? fortnights[index - rows.length] : undefined;
   const balances = useApi(() => (row ? api.balances(row.date) : Promise.resolve([])), [row?.date]);
   useInput((_input, key) => {
     if (key.leftArrow) setChosen(Math.max(0, index - 1));
-    if (key.rightArrow) setChosen(Math.min(rows.length - 1, index + 1));
+    if (key.rightArrow) setChosen(Math.min(last, index + 1));
   });
 
   const cards = (balances.data ?? []).filter((b) => b.role === 'CARD_LIABILITY' && b.balance_atoms !== '0');
@@ -61,13 +66,22 @@ export function BalancesView() {
     </Text>
   );
 
+  if (fortnight && projection.data) {
+    return (
+      <Box flexDirection="column">
+        <ProjectedFortnight fortnight={fortnight} projection={projection.data} position={`${index - rows.length + 1} of ${fortnights.length} fortnights to come`} />
+        <Footer keys={`←→ earlier/later · ${BACK}`} />
+      </Box>
+    );
+  }
+
   return (
     <Loading error={cash.error ?? balances.error}>
       {cash.data && (row ? (
         <Box flexDirection="column">
           <Text>
             <Text bold color="cyan">{`BALANCES ON ${row.date}`}</Text>
-            <Text dimColor>{`   ${index + 1} of ${rows.length} dates with cash movements${index === rows.length - 1 ? ' · latest' : ''}`}</Text>
+            <Text dimColor>{`   ${index + 1} of ${rows.length} dates with cash movements${index === rows.length - 1 ? ' · latest, → fortnights to come' : ''}`}</Text>
           </Text>
           <Box flexDirection="column" marginTop={1}>
             <Text dimColor>  That day</Text>
@@ -96,9 +110,43 @@ export function BalancesView() {
   );
 }
 
+/** A fortnight to come: the salary that starts it, the statements it pays, and what is left. */
+function ProjectedFortnight({ fortnight: f, projection, position }: { fortnight: Projection['fortnights'][number]; projection: Projection; position: string }) {
+  const line = (label: string, atoms: string | bigint, color?: string) => (
+    <Text key={label}>
+      {`  ${label.padEnd(30)}`}
+      <Text {...(color ? { color } : {})}>{formatAtoms(atoms).padStart(15)}</Text>
+    </Text>
+  );
+  const left = BigInt(f.left_atoms);
+  return (
+    <Box flexDirection="column">
+      <Text>
+        <Text bold color="magenta">{`${f.projected ? 'PROJECTED FORTNIGHT' : 'THIS FORTNIGHT'} ${f.starts_on} → ${f.ends_on}`}</Text>
+        <Text dimColor>{`   ${position}`}</Text>
+      </Text>
+      <Box flexDirection="column" marginTop={1}>
+        {line(f.projected ? 'Available at the start' : `Available on ${projection.as_of}`, f.opening_atoms)}
+        {line(f.projected ? 'Expected salary' : 'Expected income', f.income_atoms, 'green')}
+      </Box>
+      <Box flexDirection="column" marginTop={1}>
+        <Text dimColor>  Statements to pay</Text>
+        {f.card_payments.length === 0 && <Text dimColor>  None</Text>}
+        {f.card_payments.map((p) => line(`${p.card} (due ${p.due_on})`, `-${p.atoms}`, 'yellow'))}
+        {BigInt(f.fixed_atoms) > 0n && line('Fixed charges from cash', `-${f.fixed_atoms}`, 'yellow')}
+      </Box>
+      <Box flexDirection="column" marginTop={1}>
+        {line('Left at the end', f.left_atoms, left < 0n ? 'red' : 'cyan')}
+        <Text dimColor>  Before day-to-day spending: only salaries, MSI, and fixed charges are projected</Text>
+      </Box>
+    </Box>
+  );
+}
+
 // --- Cards: cycles of one card, 12 per page ------------------------------------------------
 
 const CYCLES_PER_PAGE = 12;
+const UPCOMING_SHOWN = 4;
 const pendingColor = (row: DebtReportRow) => {
   const pending = BigInt(row.pending);
   return pending >= 100n ? 'yellow' : pending <= -100n ? 'magenta' : 'green';
@@ -109,6 +157,7 @@ export function CardsView() {
   const [version, setVersion] = useState(0);
   const accounts = useApi(() => api.accounts(), [version]);
   const debt = useApi(() => api.debtReport(), [version]);
+  const projection = useApi(() => api.projection(today()), [version]);
   const [cardIndex, setCardIndex] = useState(0);
   const [editing, setEditing] = useState<'card' | 'cycle'>();
   const [notice, setNotice] = useState<string>();
@@ -136,6 +185,7 @@ export function CardsView() {
   }
   const cycles = (debt.data ?? []).filter((row) => row.account === card?.stable_name).toReversed();
   const shown = pageOf(cycles, page, CYCLES_PER_PAGE);
+  const upcoming = (projection.data?.cycles ?? []).filter((c) => c.account_id === card?.id);
 
   return (
     <Loading error={accounts.error ?? debt.error}>
@@ -148,6 +198,17 @@ export function CardsView() {
           </Text>
           {card && <Text dimColor>{`Limit ${card.credit_limit_atoms ? formatAtoms(card.credit_limit_atoms) : '—'} · closes on day ${card.closing_day ?? '—'} · ${cycles.length} cycles${card.status === 'CLOSED' ? ' · closed' : ''}`}</Text>}
           {notice && <Text color="green">{`✓ ${notice}`}</Text>}
+          {page === 0 && upcoming.length > 0 && (
+            <Table title={`STATEMENTS TO COME (recorded + projected, * not created yet)`} rows={upcoming.slice(0, UPCOMING_SHOWN)} columns={[
+              { header: 'Closes', width: 11, value: (c) => `${c.closes_on}${c.cycle_id ? '' : '*'}` },
+              { header: 'Due', width: 10, value: (c) => c.due_on },
+              { header: 'Recorded', width: 12, align: 'right', value: (c) => formatAtoms(c.recorded_atoms) },
+              { header: 'MSI', width: 11, align: 'right', value: (c) => formatAtoms(c.installments_atoms) },
+              { header: 'Fixed', width: 10, align: 'right', value: (c) => formatAtoms(c.fixed_atoms) },
+              { header: 'To pay', width: 12, align: 'right', value: (c) => formatAtoms(c.total_atoms), color: () => 'yellow' },
+            ]} />
+          )}
+          {page === 0 && upcoming.length > UPCOMING_SHOWN && <Text dimColor>{`  …and ${upcoming.length - UPCOMING_SHOWN} more (monedero projection)`}</Text>}
           <Table title={`CYCLES, NEWEST FIRST  ${pageLabel(shown.page, shown.pages)}`} rows={shown.rows} columns={[
             { header: 'Closes', width: 10, value: (r) => r.closes_on },
             { header: 'Due', width: 10, value: (r) => r.due_on },

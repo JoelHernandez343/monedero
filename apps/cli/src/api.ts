@@ -10,7 +10,7 @@ import {
 
 export type {
   Account, Balance, Card, CardCycle, ChargeDueResult, Occurrence, PendingReport, CashReportRow, Category, DebtReportRow, Envelope, LedgerAccount, Party, ScheduleSummary,
-  Spending, TransactionDetail, TransactionSummary,
+  Projection, Spending, TransactionDetail, TransactionSummary,
 } from '@monedero/contract';
 
 export class ApiError extends Error {
@@ -71,6 +71,7 @@ export const api = {
   spending: (month: string) => call('GET', `/spending${query({ month })}`, responses.spending.array()),
   cashReport: () => call('GET', '/reports/cash', responses.cashReportRow.array()),
   pending: (asOf: string, days?: number) => call('GET', `/reports/pending${query({ asOf, days })}`, responses.pendingReport),
+  projection: (asOf: string, until?: string) => call('GET', `/reports/projection${query({ asOf, until })}`, responses.projection),
   debtReport: () => call('GET', '/reports/debt', responses.debtReportRow.array()),
 
   createCard: (body: CreateCardInput) => call('POST', '/accounts', responses.cardCreated, body),

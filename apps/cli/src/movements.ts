@@ -311,6 +311,26 @@ export function fixedCharge(m: {
   };
 }
 
+/**
+ * Income expected every month on a day, e.g. the salary; day 31 is the last day
+ * of every month. Each expected salary starts a fortnight in the projection.
+ */
+export function expectedIncome(m: {
+  to: { financialAccountId: string }; concept: string; amountAtoms: bigint; day: number; startsOn: string; key?: string | undefined;
+}): CreateScheduleInput {
+  positive(m.amountAtoms);
+  if (!Number.isInteger(m.day) || m.day < 1 || m.day > 31) throw new Error('The day must be between 1 and 31');
+  return {
+    type: 'RECURRING',
+    idempotencyKey: m.key ?? `cli:${randomUUID()}`,
+    accountId: m.to.financialAccountId,
+    concept: m.concept,
+    status: 'ACTIVE',
+    startsOn: m.startsOn,
+    recurring: { direction: 'INFLOW', cadence: 'MONTHLY', expectedAtoms: atoms(m.amountAtoms), expectedDay: m.day },
+  };
+}
+
 /** Fixed charges the bank charges by itself and still to confirm, the oldest first. */
 export const chargesToConfirm = (occurrences: Occurrence[]) => occurrences
   .filter((o) => o.state === 'SCHEDULED' && o.schedule_type === 'RECURRING' && o.direction === 'OUTFLOW' && o.auto_pay === true)

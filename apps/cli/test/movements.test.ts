@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { CardCycle, Occurrence } from '../src/api.ts';
 import {
   type Catalog, cardPayment, cards, cashAccounts, corrected, cycleToPay, envelopeMove, envelopes, expense, fixedCharge, msiPurchase,
-  chargesToConfirm, confirmation, openFixedCharges, receivables, refund, suggestFixedCharge,
+  chargesToConfirm, confirmation, expectedIncome, openFixedCharges, receivables, refund, suggestFixedCharge,
 } from '../src/movements.ts';
 
 const id = (n: number) => `00000000-0000-7000-8000-${String(n).padStart(12, '0')}`;
@@ -130,6 +130,12 @@ describe('fixed charges', () => {
     const music = (due_on: string) => occurrence('Music', due_on, '2000000', { auto_pay: true });
     const listed = chargesToConfirm([music('2027-04-15'), occurrence('Power bill', '2027-03-05', '5000000'), music('2027-03-15')]);
     expect(listed.map((o) => o.due_on)).toEqual(['2027-03-15', '2027-04-15']);
+  });
+
+  test('expects income every month on a day, the last day with 31', () => {
+    const salary = expectedIncome({ to: { financialAccountId: id(202) }, concept: 'Salary', amountAtoms: 280_000_000n, day: 31, startsOn: '2027-01-01' });
+    expect([salary.accountId, salary.recurring]).toEqual([id(202), { direction: 'INFLOW', cadence: 'MONTHLY', expectedAtoms: '280000000', expectedDay: 31 }]);
+    expect(() => expectedIncome({ to: { financialAccountId: id(202) }, concept: 'Salary', amountAtoms: 1n, day: 32, startsOn: '2027-01-01' })).toThrow('between 1 and 31');
   });
 
   test('confirms with only what differs from what was expected', () => {

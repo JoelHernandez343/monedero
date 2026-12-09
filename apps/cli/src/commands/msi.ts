@@ -40,9 +40,9 @@ export const msi = subcommand('add', msiUsage, async (args, output) => {
 const fixedUsage = `Usage: monedero fixed add --account NAME --concept TEXT --amount AMOUNT [--day N] [--auto-pay]
                           [--shared-with NAME [--share 1/2]] [--from YYYY-MM-DD] [--key KEY] [--json]
 
-A monthly fixed charge. With --auto-pay it is charged to the account when
-\`monedero schedules charge\` runs; without it, it waits for you to pay it with any
-account (expense add --pays NAME).
+A monthly fixed charge. With --auto-pay the bank charges it to the account by
+itself: confirm it once it did (schedules confirm NAME). Without it, it waits for
+you to pay it with any account (expense add --pays NAME).
   --shared-with   someone who pays part of it (default share: 1/2)
   --from          first month it applies (default: tomorrow)`;
 
@@ -69,5 +69,5 @@ export const fixed = subcommand('add', fixedUsage, async (args, output) => {
     key: values.key,
   });
   const created = await api.createSchedule(request);
-  emit(created, output, (r) => `\n  ${r.created ? 'Created' : 'Already created'}: ${request.concept}, ${formatAtoms(BigInt(request.recurring!.expectedAtoms))} a month on ${account.label}${request.recurring!.autoPay ? ' (charged automatically)' : ' (paid by hand)'}\n`);
+  emit(created, output, (r) => `\n  ${r.created ? 'Created' : 'Already created'}: ${request.concept}, ${formatAtoms(BigInt(request.recurring!.expectedAtoms))} a month on ${account.label}${request.recurring!.autoPay ? ' (charged by the bank; confirm it)' : ' (paid by hand)'}\n`);
 });

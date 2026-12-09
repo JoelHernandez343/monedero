@@ -17,12 +17,14 @@ Usage:
   monedero transaction <action>    Show, reverse, correct, or edit a transaction
   monedero expense add             Record an expense (or a purchase someone owes you)
   monedero income add              Record income, e.g. the fortnight's salary
+  monedero income expect           Income expected every month, e.g. the salary
   monedero payment add             Pay a card statement
   monedero envelope move           Move money between envelopes (set aside, take out)
   monedero reimbursement add       Someone pays you back
   monedero refund add              Money returned for a purchase
   monedero adjustment add          A gain (e.g. a yield) or a loss that is not spending
   monedero fortnight status        What is pending when a fortnight starts
+  monedero projection              Statements and fortnights to come, until the last MSI
   monedero migrate <step>          Spreadsheet migration: import, compare, export
 
   monedero <command> --help        Options of a command
@@ -50,6 +52,7 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
   msi: async () => (await import('./commands/msi.ts')).msi,
   adjustment: async () => (await import('./commands/adjustment.ts')).adjustment,
   fortnight: async () => (await import('./commands/fortnight.tsx')).fortnight,
+  projection: async () => (await import('./commands/projection.tsx')).projection,
   fixed: async () => (await import('./commands/msi.ts')).fixed,
   migrate: async () => (await import('./commands/migrate/index.ts')).migrate,
 };

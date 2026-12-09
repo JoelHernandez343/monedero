@@ -1,0 +1,63 @@
+import { api, type Projection } from '../api.ts';
+import { type Command, dateOption, parse } from '../cli.ts';
+import { today } from '../dates.ts';
+import { formatAtoms } from '../money.ts';
+import { emit } from '../output.ts';
+import { renderTable } from '../ui/table.tsx';
+
+const usage = `Usage: monedero projection [--date YYYY-MM-DD] [--until YYYY-MM-DD] [--json]
+
+What is coming from a date (default: today) until the statement of the last MSI
+installment is due (or --until): every statement still to pay, with what is
+recorded plus the MSI installments and fixed charges that will land on it, and
+every fortnight, from the salary that starts it to what is left after paying the
+statements due right after it. Expected salaries come from income expect.`;
+
+type Statement = Projection['cycles'][number];
+type Fortnight = Projection['fortnights'][number];
+
+/** The fortnight a statement is paid in, by its start date. */
+export const paidIn = (projection: Projection, statement: Statement) =>
+  projection.fortnights.find((f) => f.card_payments.some((p) => p.card === statement.card && p.closes_on === statement.closes_on))?.starts_on;
+
+export const renderProjection = (projection: Projection) => [
+  renderTable<Fortnight>({
+    title: `FORTNIGHTS FROM ${projection.as_of} UNTIL ${projection.until}`,
+    rows: projection.fortnights,
+    empty: 'No fortnights: add the expected salary with income expect',
+    columns: [
+      { header: 'Starts', width: 10, value: (f) => f.starts_on },
+      { header: 'Ends', width: 10, value: (f) => f.ends_on },
+      { header: 'Opening', width: 13, align: 'right', value: (f) => formatAtoms(f.opening_atoms) },
+      { header: 'Income', width: 12, align: 'right', value: (f) => formatAtoms(f.income_atoms) },
+      { header: 'Card payments', width: 13, align: 'right', value: (f) => formatAtoms(f.card_payments_atoms) },
+      { header: 'Fixed', width: 10, align: 'right', value: (f) => formatAtoms(f.fixed_atoms) },
+      { header: 'Left', width: 13, align: 'right', value: (f) => formatAtoms(f.left_atoms), color: (f) => (BigInt(f.left_atoms) < 0n ? 'red' : 'green') },
+    ],
+  }),
+  renderTable<Statement>({
+    title: 'STATEMENTS TO PAY (recorded + projected)',
+    rows: projection.cycles,
+    empty: 'Nothing to pay',
+    columns: [
+      { header: 'Card', width: 16, value: (c) => c.card },
+      { header: 'Closes', width: 11, value: (c) => `${c.closes_on}${c.cycle_id ? '' : '*'}` },
+      { header: 'Due', width: 10, value: (c) => c.due_on },
+      { header: 'Recorded', width: 12, align: 'right', value: (c) => formatAtoms(c.recorded_atoms) },
+      { header: 'MSI', width: 11, align: 'right', value: (c) => formatAtoms(c.installments_atoms) },
+      { header: 'Fixed', width: 10, align: 'right', value: (c) => formatAtoms(c.fixed_atoms) },
+      { header: 'Total', width: 12, align: 'right', value: (c) => formatAtoms(c.total_atoms) },
+      { header: 'Paid in', width: 10, value: (c) => paidIn(projection, c) ?? '—' },
+    ],
+  }),
+  '  * a cycle that does not exist yet, estimated from the card\'s closing day',
+  '',
+].join('\n');
+
+export const projection: Command = {
+  usage,
+  async run(args, output) {
+    const { values } = parse(args, { date: { type: 'string' }, until: { type: 'string' } }, usage);
+    emit(await api.projection(dateOption(values.date, '--date') ?? today(), dateOption(values.until, '--until')), output, renderProjection);
+  },
+};
