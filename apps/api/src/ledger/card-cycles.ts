@@ -63,7 +63,6 @@ export async function cycleFor(db: Database, workspaceId: string, accountId: str
       workspace_id: workspaceId,
       account_id: accountId,
       starts_on: dates.starts_on,
-      ends_on: dates.closes_on,
       closes_on: dates.closes_on,
       due_on: dates.due_on,
     })
@@ -118,7 +117,6 @@ export async function createCycle(
       workspace_id: workspaceId,
       account_id: input.accountId,
       starts_on: input.startsOn,
-      ends_on: input.closesOn,
       closes_on: input.closesOn,
       due_on: input.dueOn,
     })
@@ -157,7 +155,7 @@ export async function updateCycle(
 
   await db
     .updateTable('card_cycle')
-    .set({ starts_on: startsOn, ends_on: closesOn, closes_on: closesOn, due_on: dueOn })
+    .set({ starts_on: startsOn, closes_on: closesOn, due_on: dueOn })
     .where('workspace_id', '=', workspaceId)
     .where('id', '=', cycleId)
     .execute();

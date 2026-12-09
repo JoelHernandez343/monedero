@@ -42,8 +42,8 @@ insert into category (id, workspace_id, parent_id, code, display_name) values
 insert into category_tag (workspace_id, category_id, tag) values
   ('00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000402', 'MONTHLY_SPENDING');
 
-insert into card_cycle (id, workspace_id, account_id, starts_on, ends_on, closes_on, due_on) values
+insert into card_cycle (id, workspace_id, account_id, starts_on, closes_on, due_on) values
   ('00000000-0000-7000-8000-000000000501', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000202',
-   '2026-10-06', '2026-11-05', '2026-11-05', '2026-11-25'),
+   '2026-10-06', '2026-11-05', '2026-11-25'),
   ('00000000-0000-7000-8000-000000000502', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000202',
-   '2026-11-06', '2026-12-05', '2026-12-05', '2026-12-25');
+   '2026-11-06', '2026-12-05', '2026-12-25');

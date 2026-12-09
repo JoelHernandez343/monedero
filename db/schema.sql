@@ -130,12 +130,11 @@ create table card_cycle (
   workspace_id uuid not null,
   account_id uuid not null,
   starts_on date not null,
-  ends_on date not null,
   closes_on date not null,
   due_on date not null,
   unique (workspace_id, id),
   unique (account_id, closes_on),
-  check (ends_on >= starts_on),
+  check (closes_on >= starts_on),
   check (due_on >= closes_on),
   foreign key (workspace_id, account_id)
     references financial_account (workspace_id, id)

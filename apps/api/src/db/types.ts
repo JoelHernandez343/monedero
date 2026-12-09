@@ -22,7 +22,6 @@ export interface CardCycle {
   account_id: string;
   closes_on: string;
   due_on: string;
-  ends_on: string;
   id: string;
   starts_on: string;
   workspace_id: string;
