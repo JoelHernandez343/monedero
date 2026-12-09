@@ -13,7 +13,8 @@ export type LedgerErrorCode =
   | 'UNKNOWN_TRANSACTION'
   | 'CANNOT_REVERSE'
   | 'INVALID_EDIT'
-  | 'UNKNOWN_SCHEDULE';
+  | 'UNKNOWN_SCHEDULE'
+  | 'UNKNOWN_OCCURRENCE';
 
 export class LedgerError extends Error {
   readonly code: LedgerErrorCode;

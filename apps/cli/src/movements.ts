@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { CreateScheduleInput, PostTransactionInput } from '@monedero/contract';
+import type { ConfirmOccurrenceInput, CreateScheduleInput, PostTransactionInput } from '@monedero/contract';
 import { api, type Account, type CardCycle, type Category, type LedgerAccount, type Occurrence, type Party, type TransactionDetail } from './api.ts';
 
 // Every kind of movement a person records by hand, shared by the commands and the
@@ -312,6 +312,24 @@ export function fixedCharge(m: {
 }
 
 /** Fixed charges waiting to be paid by hand, near a date. */
+/** Fixed charges the bank charges by itself and still to confirm, the oldest first. */
+export const chargesToConfirm = (occurrences: Occurrence[]) => occurrences
+  .filter((o) => o.state === 'SCHEDULED' && o.schedule_type === 'RECURRING' && o.direction === 'OUTFLOW' && o.auto_pay === true)
+  .toSorted((a, b) => a.due_on.localeCompare(b.due_on));
+
+/** How an automatic fixed charge really happened; what matches what was expected is left out. */
+export function confirmation(
+  o: Occurrence,
+  m: { date?: string | undefined; financialAccountId?: string | undefined; amountAtoms?: bigint | undefined },
+): ConfirmOccurrenceInput {
+  if (m.amountAtoms !== undefined) positive(m.amountAtoms);
+  return {
+    ...(m.date !== undefined && m.date !== o.due_on ? { date: m.date } : {}),
+    ...(m.financialAccountId !== undefined && m.financialAccountId !== o.account_id ? { accountId: m.financialAccountId } : {}),
+    ...(m.amountAtoms !== undefined && m.amountAtoms !== BigInt(o.expected_atoms) ? { amountAtoms: atoms(m.amountAtoms) } : {}),
+  };
+}
+
 export const openFixedCharges = (occurrences: Occurrence[], date: string, days = 10) => {
   const distance = (o: Occurrence) => Math.abs(Date.parse(o.due_on) - Date.parse(date)) / 86_400_000;
   return occurrences

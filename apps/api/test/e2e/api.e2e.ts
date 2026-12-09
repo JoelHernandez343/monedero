@@ -18,6 +18,7 @@ const ACCOUNT = {
 };
 const CATEGORY = { groceries: '00000000-0000-7000-8000-000000000402', household: '00000000-0000-7000-8000-000000000403' };
 const CYCLE = { nov: '00000000-0000-7000-8000-000000000501', dec: '00000000-0000-7000-8000-000000000502' };
+const DEBIT_ACCOUNT = '00000000-0000-7000-8000-000000000201';
 const CARD_ACCOUNT = '00000000-0000-7000-8000-000000000202';
 
 const mxn = (pesos: number) => String(pesos * 10_000);
@@ -304,7 +305,7 @@ describe('scheduled charges', () => {
       [['2027-03-10', '3333333'], ['2027-04-06', '3333333'], ['2027-05-06', '3333334']]);
   });
 
-  test('charges what is due once, splits shared charges, and leaves manual ones waiting', async () => {
+  test('charges the MSI due once and leaves fixed charges waiting', async () => {
     for (const [key, concept, amount, autoPay, shared] of [['e2e:fixed-music', 'Music', 200, true, true], ['e2e:fixed-power', 'Power', 500, false, false]] as const) {
       const created = await request('POST', '/schedules', {
         type: 'RECURRING', idempotencyKey: key, accountId: CARD_ACCOUNT, concept, status: 'ACTIVE', startsOn: '2027-03-01',
@@ -320,15 +321,34 @@ describe('scheduled charges', () => {
     assert.equal(first.body.generated, 4); // Music and Power, March and April
     // Also the TV plan from before: its installments of February and March were due.
     assert.deepEqual(first.body.charged.map((c: { concept: string; due_on: string }) => `${c.concept} ${c.due_on}`),
-      ['TV 2027-02-05', 'TV 2027-03-05', 'Phone 2027-03-10', 'Music 2027-03-15', 'Phone 2027-04-06', 'Music 2027-04-15']);
+      ['TV 2027-02-05', 'TV 2027-03-05', 'Phone 2027-03-10', 'Phone 2027-04-06']);
+    // Music is charged by the bank (auto-pay): it waits to be confirmed, like Power waits to be paid.
     assert.deepEqual(first.body.waiting.map((o: { concept: string; due_on: string }) => `${o.concept} ${o.due_on}`),
-      ['Power 2027-03-05', 'Power 2027-04-05']);
-
-    const music = (await request('GET', `/transactions/${first.body.charged[3].transaction_id}`)).body;
-    assert.deepEqual(music.entries.map((e: { amount_atoms: string }) => e.amount_atoms), [mxn(100), mxn(100), mxn(-200)]); // Sam pays half
+      ['Power 2027-03-05', 'Music 2027-03-15', 'Power 2027-04-05', 'Music 2027-04-15']);
 
     const again = await request('POST', '/schedules/charge-due', { until: '2027-04-20' });
     assert.deepEqual([again.body.generated, again.body.charged.length], [0, 0]);
+  });
+
+  test('confirms an automatic fixed charge as it happened, split with whoever shares it', async () => {
+    const [march, april] = (await occurrences('Music')).filter((o: { due_on: string }) => o.due_on <= '2027-04-15');
+    const confirmed = await request('POST', `/occurrences/${march.id}/confirm`, {});
+    assert.equal(confirmed.status, 201);
+    const music = (await request('GET', `/transactions/${confirmed.body.transactionId}`)).body;
+    assert.equal(music.effective_date, '2027-03-15');
+    assert.deepEqual(music.entries.map((e: { amount_atoms: string }) => e.amount_atoms), [mxn(100), mxn(100), mxn(-200)]); // Sam pays half
+    const retried = await request('POST', `/occurrences/${march.id}/confirm`, {});
+    assert.deepEqual([retried.status, retried.body.transactionId], [200, confirmed.body.transactionId]);
+
+    // April's was declined on the card and paid later from the debit account, for a bit more.
+    const paid = await request('POST', `/occurrences/${april.id}/confirm`, { date: '2027-04-18', accountId: DEBIT_ACCOUNT, amountAtoms: mxn(220) });
+    const debit = (await request('GET', `/transactions/${paid.body.transactionId}`)).body;
+    assert.deepEqual([debit.transaction_type, debit.effective_date], ['CASH_EXPENSE', '2027-04-18']);
+    assert.deepEqual(debit.entries.map((e: { ledger_account_id: string; amount_atoms: string }) => [e.ledger_account_id, e.amount_atoms]),
+      [[ACCOUNT.expense, mxn(110)], [ACCOUNT.samReceivable, mxn(110)], [ACCOUNT.available, mxn(-220)]]);
+
+    const unknown = await request('POST', '/occurrences/00000000-0000-7000-8000-000000009999/confirm', {});
+    assert.equal(unknown.status, 404);
   });
 
   test('links a fixed charge paid by hand, with any account', async () => {
@@ -351,6 +371,7 @@ describe('scheduled charges', () => {
     // The statement that closed April 5 (Phone and Music) is due April 25.
     assert.ok(body.statements.some((s: { closes_on: string; due_on: string }) => s.closes_on === '2027-04-05' && s.due_on === '2027-04-25'));
     assert.deepEqual(body.to_charge, []); // charge-due ran up to April 20
+    assert.deepEqual(body.to_confirm, []); // both Music charges were confirmed
     // March's power bill was paid by hand; April's is still open.
     assert.deepEqual(body.to_pay_by_hand.map((o: { concept: string; due_on: string }) => `${o.concept} ${o.due_on}`), ['Power 2027-04-05']);
     responses.pendingReport.parse(body);

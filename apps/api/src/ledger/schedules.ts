@@ -1,10 +1,10 @@
-import type { CreateSchedule } from '@monedero/contract';
+import type { ConfirmOccurrence, CreateSchedule } from '@monedero/contract';
 import type { Database } from '../db/client.ts';
 import { addDays, addMonths, dayOfMonth } from '../dates.ts';
 import { uuidv7 } from '../ids.ts';
 import { money } from '../http.ts';
 import { LedgerError } from './errors.ts';
-import { postTransaction } from './post-transaction.ts';
+import { findByIdempotencyKey, postTransaction, type PostTransactionInput } from './post-transaction.ts';
 
 // When scheduled money is due, and charging it. The rules live here so every
 // client (the CLI today, a scheduled job in AWS later) shares them.
@@ -125,10 +125,74 @@ export function chargeKey(scheduleId: string, sequenceNo: number, attempt: numbe
   return attempt === 0 ? base : `${base}/${attempt}`;
 }
 
+/** What charging an occurrence needs from the catalog, loaded once per request. */
+async function chargeCatalog(db: Database, workspaceId: string) {
+  const accounts = await db
+    .selectFrom('ledger_account')
+    .select(['id', 'code', 'role', 'financial_account_id', 'party_id'])
+    .where('workspace_id', '=', workspaceId)
+    .execute();
+  const categories = await db.selectFrom('category').select(['id', 'code']).where('workspace_id', '=', workspaceId).execute();
+  return { accounts, categories };
+}
+
+type ChargeCatalog = Awaited<ReturnType<typeof chargeCatalog>>;
+
+function found<T>(value: T | undefined, what: string): T {
+  if (value === undefined) throw new LedgerError('INVALID_SCHEDULE', `Cannot charge scheduled items: ${what}`);
+  return value;
+}
+
+/** The part of `amount` owed by whoever shares the fixed charge, if anyone. */
+function sharedPart(o: Row, amount: bigint): bigint {
+  if (!o.shared_with_party_id || o.share_numerator === null || o.share_denominator === null) return 0n;
+  return amount * BigInt(o.share_numerator) / BigInt(o.share_denominator);
+}
+
 /**
- * Creates what is missing up to `until` and charges what is due: MSI installments
- * and automatic fixed charges (split with whoever shares them). Others are
- * returned as waiting to be paid by hand. Idempotent: each occurrence has its key.
+ * The expense that pays an occurrence from a card or debit account, with the
+ * part someone else shares owed to you. Keyed per attempt, so retries record it
+ * once and a reversal lets it be recorded again.
+ */
+function chargeRequest(
+  catalog: ChargeCatalog,
+  o: Row,
+  charge: { financialAccountId: string; date: string; amountAtoms: bigint },
+): PostTransactionInput {
+  const { accounts, categories } = catalog;
+  const expense = found(accounts.find((a) => a.code === 'expense:general'), 'no expense:general account');
+  const payer = found(
+    accounts.find((a) => a.financial_account_id === charge.financialAccountId && (a.role === 'CARD_LIABILITY' || a.role === 'ENVELOPE_AVAILABLE')),
+    `${charge.financialAccountId === o.account_id ? o.account : 'that account'} has no account to charge`,
+  );
+  const categoryCode = o.schedule_type === 'INSTALLMENT' ? 'MSI' : 'FIXED';
+  const category = found(categories.find((c) => c.code === categoryCode), `no ${categoryCode} category`);
+  const share = sharedPart(o, charge.amountAtoms);
+  const receivable = share > 0n
+    ? found(accounts.find((a) => a.role === 'RECEIVABLE' && a.party_id === o.shared_with_party_id), `no receivable for whoever shares ${o.concept}`)
+    : undefined;
+  const entries = [
+    { ledgerAccountId: expense.id, amountAtoms: charge.amountAtoms - share, categoryId: category.id },
+    ...(receivable ? [{ ledgerAccountId: receivable.id, amountAtoms: share }] : []),
+    { ledgerAccountId: payer.id, amountAtoms: -charge.amountAtoms },
+  ];
+  return {
+    type: payer.role === 'CARD_LIABILITY' ? 'PURCHASE' : 'CASH_EXPENSE',
+    effectiveDate: charge.date,
+    description: o.schedule_type === 'INSTALLMENT' ? `${o.concept} (${o.sequence_no}/${o.installment_count})` : `${o.concept} · ${o.due_on.slice(0, 7)}`,
+    idempotencyKey: chargeKey(o.schedule_id, o.sequence_no, o.attempt),
+    fulfillsOccurrenceId: o.id,
+    entries: entries.filter((entry) => entry.amountAtoms !== 0n),
+  };
+}
+
+/** A fixed charge the bank charges by itself: recorded once confirmed, not on its own. */
+export const toConfirm = (o: Row) => o.schedule_type === 'RECURRING' && o.direction === 'OUTFLOW' && o.auto_pay === true;
+
+/**
+ * Creates what is missing up to `until` and charges the MSI installments due.
+ * Fixed charges are returned as waiting: to confirm (auto-pay) or to pay by hand.
+ * Idempotent: each occurrence has its key.
  */
 export async function chargeDue(db: Database, workspaceId: string, until: string) {
   const generated = await syncRecurring(db, workspaceId, until);
@@ -137,45 +201,38 @@ export async function chargeDue(db: Database, workspaceId: string, until: string
     .where('s.status', '=', 'ACTIVE')
     .where('o.due_on', '<=', until)
     .execute();
-  const automatic = (o: Row) => o.schedule_type === 'INSTALLMENT' || (o.direction === 'OUTFLOW' && o.auto_pay === true);
-
-  const accounts = await db
-    .selectFrom('ledger_account')
-    .select(['id', 'code', 'role', 'financial_account_id', 'party_id'])
-    .where('workspace_id', '=', workspaceId)
-    .execute();
-  const categories = await db.selectFrom('category').select(['id', 'code']).where('workspace_id', '=', workspaceId).execute();
-  const require = <T>(value: T | undefined, what: string): T => {
-    if (value === undefined) throw new LedgerError('INVALID_SCHEDULE', `Cannot charge scheduled items: ${what}`);
-    return value;
-  };
-  const expense = require(accounts.find((a) => a.code === 'expense:general'), 'no expense:general account');
+  const installments = due.filter((o) => o.schedule_type === 'INSTALLMENT');
+  const catalog = await chargeCatalog(db, workspaceId);
 
   const charged = [];
   // One at a time: charges of one card share its cycles.
-  for (const o of due.filter(automatic)) {
-    const payer = require(
-      accounts.find((a) => a.financial_account_id === o.account_id && (a.role === 'CARD_LIABILITY' || a.role === 'ENVELOPE_AVAILABLE')),
-      `${o.account} has no account to charge`,
-    );
-    const category = require(categories.find((c) => c.code === (o.schedule_type === 'INSTALLMENT' ? 'MSI' : 'FIXED')), 'no MSI or FIXED category');
-    const share = o.shared_with_party_id ? o.expected_amount_atoms * BigInt(o.share_numerator!) / BigInt(o.share_denominator!) : 0n;
-    const receivable = share > 0n ? require(accounts.find((a) => a.role === 'RECEIVABLE' && a.party_id === o.shared_with_party_id), `no receivable for whoever shares ${o.concept}`) : undefined;
-    const result = await postTransaction(db, workspaceId, {
-      type: o.account_type === 'CREDIT_CARD' ? 'PURCHASE' : 'CASH_EXPENSE',
-      effectiveDate: o.due_on,
-      description: o.schedule_type === 'INSTALLMENT' ? `${o.concept} (${o.sequence_no}/${o.installment_count})` : `${o.concept} · ${o.due_on.slice(0, 7)}`,
-      idempotencyKey: chargeKey(o.schedule_id, o.sequence_no, o.attempt),
-      fulfillsOccurrenceId: o.id,
-      entries: [
-        { ledgerAccountId: expense.id, amountAtoms: o.expected_amount_atoms - share, categoryId: category.id },
-        ...(receivable ? [{ ledgerAccountId: receivable.id, amountAtoms: share }] : []),
-        { ledgerAccountId: payer.id, amountAtoms: -o.expected_amount_atoms },
-      ].filter((entry) => entry.amountAtoms !== 0n),
-    });
-    charged.push({ occurrence: o, ...result });
+  for (const o of installments) {
+    const request = chargeRequest(catalog, o, { financialAccountId: o.account_id, date: o.due_on, amountAtoms: o.expected_amount_atoms });
+    charged.push({ occurrence: o, ...await postTransaction(db, workspaceId, request) });
   }
-  return { generated, charged, waiting: due.filter((o) => !automatic(o)) };
+  return { generated, charged, waiting: due.filter((o) => o.schedule_type !== 'INSTALLMENT') };
+}
+
+/**
+ * Records a pending fixed charge as it really happened: on its date, from the
+ * account it was charged to, for its amount (each defaults to what was expected).
+ */
+export async function confirmOccurrence(db: Database, workspaceId: string, id: string, input: ConfirmOccurrence) {
+  const o = await occurrenceQuery(db, workspaceId).where('o.id', '=', id).executeTakeFirst();
+  if (!o) throw new LedgerError('UNKNOWN_OCCURRENCE', `Unknown occurrence ${id}`);
+  if (o.state !== 'SCHEDULED') {
+    // A retry of a confirmation that went through answers with what it recorded.
+    const recorded = await findByIdempotencyKey(db, workspaceId, chargeKey(o.schedule_id, o.sequence_no, o.attempt));
+    if (recorded && recorded === o.fulfilled_transaction_id) return { transactionId: recorded, created: false };
+    throw new LedgerError('OCCURRENCE_NOT_SCHEDULED', `Occurrence ${id} is not scheduled`);
+  }
+  if (o.direction !== 'OUTFLOW') throw new LedgerError('INVALID_SCHEDULE', 'Only a fixed charge can be confirmed');
+  const request = chargeRequest(await chargeCatalog(db, workspaceId), o, {
+    financialAccountId: input.accountId ?? o.account_id,
+    date: input.date ?? o.due_on,
+    amountAtoms: input.amountAtoms ?? o.expected_amount_atoms,
+  });
+  return postTransaction(db, workspaceId, request);
 }
 
 /** Cancels a plan: what was not paid yet will not be charged. */

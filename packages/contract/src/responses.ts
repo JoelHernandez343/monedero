@@ -134,7 +134,10 @@ export const scheduledOccurrence = z.object({
   installment_count: nullable(z.number().int()),
 });
 
-/** What charge-due did: occurrences created, charged now, and those waiting to be paid by hand. */
+/**
+ * What charge-due did: occurrences created, installments charged now, and the
+ * fixed charges it leaves waiting (to confirm, or to pay by hand).
+ */
 export const chargeDueResult = z.object({
   until: isoDate,
   generated: z.number().int(),
@@ -148,8 +151,10 @@ export const pendingReport = z.object({
   until: isoDate,
   /** Statements already closed with something left to pay, due by `until` or overdue. */
   statements: z.array(z.object({ cycle_id: id, card: z.string(), closes_on: isoDate, due_on: isoDate, pending_atoms: atomsText })),
-  /** Due installments and automatic fixed charges not charged yet (charge-due charges them). */
+  /** Due MSI installments not charged yet (charge-due charges them). */
   to_charge: z.array(scheduledOccurrence),
+  /** Due fixed charges the bank charges by itself, waiting to be confirmed as they happened. */
+  to_confirm: z.array(scheduledOccurrence),
   /** Due fixed charges paid by hand that no expense pays yet. */
   to_pay_by_hand: z.array(scheduledOccurrence),
 });

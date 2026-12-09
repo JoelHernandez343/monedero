@@ -5,7 +5,7 @@ import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
 import { addDays } from '../dates.ts';
 import { type Body, money } from '../http.ts';
-import { occurrenceBody, occurrenceQuery } from '../ledger/schedules.ts';
+import { occurrenceBody, occurrenceQuery, toConfirm } from '../ledger/schedules.ts';
 
 /** Columns of the workbook's debt sheet that come from charges. */
 const CHARGE_BUCKETS = ['monthly_spending', 'transport', 'food', 'deferred', 'fixed', 'external'] as const;
@@ -151,7 +151,6 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
       .where('s.status', '=', 'ACTIVE')
       .where('o.due_on', '<=', asOf)
       .execute();
-    const automatic = (o: (typeof due)[number]) => o.schedule_type === 'INSTALLMENT' || (o.direction === 'OUTFLOW' && o.auto_pay === true);
     return c.json({
       as_of: asOf,
       until,
@@ -159,8 +158,9 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
       statements: cycles.filter((cycle) => -cycle.net_atoms >= 100n).map((cycle) => ({
         cycle_id: cycle.id, card: cycle.stable_name, closes_on: cycle.closes_on, due_on: cycle.due_on, pending_atoms: money(-cycle.net_atoms),
       })),
-      to_charge: due.filter(automatic).map(occurrenceBody),
-      to_pay_by_hand: due.filter((o) => !automatic(o) && o.direction === 'OUTFLOW').map(occurrenceBody),
+      to_charge: due.filter((o) => o.schedule_type === 'INSTALLMENT').map(occurrenceBody),
+      to_confirm: due.filter(toConfirm).map(occurrenceBody),
+      to_pay_by_hand: due.filter((o) => o.schedule_type === 'RECURRING' && o.direction === 'OUTFLOW' && !toConfirm(o)).map(occurrenceBody),
     } satisfies Body<typeof responses.pendingReport>);
   });
 

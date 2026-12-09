@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { CardCycle, Occurrence } from '../src/api.ts';
 import {
   type Catalog, cardPayment, cards, cashAccounts, corrected, cycleToPay, envelopeMove, envelopes, expense, fixedCharge, msiPurchase,
-  openFixedCharges, receivables, refund, suggestFixedCharge,
+  chargesToConfirm, confirmation, openFixedCharges, receivables, refund, suggestFixedCharge,
 } from '../src/movements.ts';
 
 const id = (n: number) => `00000000-0000-7000-8000-${String(n).padStart(12, '0')}`;
@@ -126,6 +126,20 @@ describe('fixed charges', () => {
     id: concept, schedule_id: id(800), sequence_no: 1, due_on, expected_atoms: expected, state: 'SCHEDULED', fulfilled_transaction_id: null,
     schedule_type: 'RECURRING', concept, account: 'Card A', account_id: id(201), direction: 'OUTFLOW', auto_pay: false, installment_count: null, ...over,
   });
+  test('lists the automatic fixed charges to confirm, oldest first', () => {
+    const music = (due_on: string) => occurrence('Music', due_on, '2000000', { auto_pay: true });
+    const listed = chargesToConfirm([music('2027-04-15'), occurrence('Power bill', '2027-03-05', '5000000'), music('2027-03-15')]);
+    expect(listed.map((o) => o.due_on)).toEqual(['2027-03-15', '2027-04-15']);
+  });
+
+  test('confirms with only what differs from what was expected', () => {
+    const music = occurrence('Music', '2027-03-15', '2000000', { auto_pay: true });
+    expect(confirmation(music, { date: '2027-03-15', financialAccountId: id(201), amountAtoms: 2_000_000n })).toEqual({});
+    expect(confirmation(music, { date: '2027-03-18', financialAccountId: id(202), amountAtoms: 2_200_000n }))
+      .toEqual({ date: '2027-03-18', accountId: id(202), amountAtoms: '2200000' });
+    expect(() => confirmation(music, { amountAtoms: 0n })).toThrow();
+  });
+
   const open = [
     occurrence('Power bill', '2027-03-05', '5000000'),
     occurrence('Phone plan', '2027-03-08', '3000000'),

@@ -5,7 +5,7 @@ import type { Database } from '../db/client.ts';
 import { type Body, money } from '../http.ts';
 import { uuidv7 } from '../ids.ts';
 import { LedgerError } from '../ledger/post-transaction.ts';
-import { cancelSchedule, chargeDue, installmentOccurrences, occurrenceBody, occurrenceQuery, syncRecurring } from '../ledger/schedules.ts';
+import { cancelSchedule, chargeDue, confirmOccurrence, installmentOccurrences, occurrenceBody, occurrenceQuery, syncRecurring } from '../ledger/schedules.ts';
 
 function validate(input: CreateSchedule): void {
   if (input.type === 'INSTALLMENT') {
@@ -141,8 +141,9 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
     return c.json({ generated: await syncRecurring(db, workspaceId, c.req.valid('json').until) } satisfies Body<typeof responses.schedulesSynced>);
   });
 
-  // Charges what is due up to a date: MSI installments and automatic fixed charges.
-  // Idempotent, so a scheduled job (EventBridge in AWS) can call it every day.
+  // Charges the MSI installments due up to a date; fixed charges wait to be
+  // confirmed or paid by hand. Idempotent, so a scheduled job (EventBridge in AWS)
+  // can call it every day.
   app.post('/schedules/charge-due', zValidator('json', requests.scheduleHorizon), async (c) => {
     const { until } = c.req.valid('json');
     const result = await chargeDue(db, workspaceId, until);
@@ -159,6 +160,12 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
   // What is not paid yet will not be charged; what was paid stays.
   app.post('/schedules/:id/cancel', async (c) => {
     return c.json({ cancelledOccurrences: await cancelSchedule(db, workspaceId, c.req.param('id')) } satisfies Body<typeof responses.scheduleCancelled>);
+  });
+
+  // Records a fixed charge the bank charged by itself, as it really happened.
+  app.post('/occurrences/:id/confirm', zValidator('json', requests.confirmOccurrence), async (c) => {
+    const result = await confirmOccurrence(db, workspaceId, c.req.param('id'), c.req.valid('json'));
+    return c.json(result satisfies Body<typeof responses.transactionPosted>, result.created ? 201 : 200);
   });
 
   app.get('/occurrences', zValidator('query', requests.occurrencesQuery), async (c) => {

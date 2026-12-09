@@ -5,7 +5,7 @@
 // The CLI never touches the database.
 import {
   type CreateCardInput, type CreateCycleInput, type PostTransactionInput, responses,
-  type CorrectTransactionInput, type CreateScheduleInput as ScheduleInput, type EditTransactionInput, type UpdateCardInput, type UpdateCycleInput,
+  type ConfirmOccurrenceInput, type CorrectTransactionInput, type CreateScheduleInput as ScheduleInput, type EditTransactionInput, type UpdateCardInput, type UpdateCycleInput,
 } from '@monedero/contract';
 
 export type {
@@ -79,6 +79,7 @@ export const api = {
   syncSchedules: (until: string) => call('POST', '/schedules/sync', responses.schedulesSynced, { until }),
   chargeDue: (until: string) => call('POST', '/schedules/charge-due', responses.chargeDueResult, { until }),
   cancelSchedule: (id: string) => call('POST', `/schedules/${id}/cancel`, responses.scheduleCancelled, {}),
+  confirmOccurrence: (id: string, body: ConfirmOccurrenceInput) => call('POST', `/occurrences/${id}/confirm`, responses.transactionPosted, body),
   postTransaction: (body: PostTransactionInput) => call('POST', '/transactions', responses.transactionPosted, body),
   reverseTransaction: (id: string) => call('POST', `/transactions/${id}/reverse`, responses.transactionPosted, {}),
   editTransaction: (id: string, body: EditTransactionInput) => call('PATCH', `/transactions/${id}`, responses.transactionDetail, body),

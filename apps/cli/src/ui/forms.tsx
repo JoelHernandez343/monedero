@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Text } from 'ink';
 import type { PostTransactionInput } from '@monedero/contract';
 import { api, type TransactionDetail } from '../api.ts';
 import { addDays, today } from '../dates.ts';
 import { formatAtoms, parseAmountToAtoms } from '../money.ts';
 import {
-  type Catalog, type Choice, adjustment, cardPayment, cards, cashAccounts, corrected, cycleToPay, fixedCharge, msiPurchase, openFixedCharges,
+  type Catalog, type Choice, adjustment, cardPayment, cards, cashAccounts, chargesToConfirm, confirmation, corrected, cycleToPay, fixedCharge, msiPurchase, openFixedCharges,
   scheduleAccounts, suggestFixedCharge, envelopeMove, envelopes, expense,
   expenseCategories, income, incomeSources, loadCatalog, paymentSources, receivables, record, refund, reimbursement,
 } from '../movements.ts';
@@ -561,7 +561,7 @@ export function ChargeDueForm({ onDone }: { onDone: Done }) {
   const [values, setValues] = useState<Values>({ date: today() });
   return (
     <Form
-      title="CHARGE WHAT IS DUE (MSI installments and automatic fixed charges)"
+      title="CHARGE THE MSI INSTALLMENTS DUE"
       fields={[{ name: 'date', label: 'Up to', kind: 'date' }]}
       values={values}
       onChange={setValues}
@@ -570,8 +570,52 @@ export function ChargeDueForm({ onDone }: { onDone: Done }) {
         const result = await api.chargeDue(date(values));
         const charged = result.charged.filter((c) => c.created);
         const total = charged.reduce((sum, c) => sum + BigInt(c.amount_atoms), 0n);
-        const waiting = result.waiting.length > 0 ? `; waiting to be paid by hand: ${result.waiting.map((o) => `${o.concept} (${o.due_on})`).join(', ')}` : '';
+        const toConfirm = result.waiting.filter((o) => o.auto_pay === true).length;
+        const waiting = toConfirm > 0 ? `; ${toConfirm} automatic fixed charges to confirm` : '';
         return `Charged ${charged.length} (${formatAtoms(total)}) up to ${result.until}${waiting}`;
+      }}
+    />
+  );
+}
+
+/** Records an automatic fixed charge as the bank charged it; empty fields keep what was expected. */
+export function ConfirmChargeForm({ onDone }: { onDone: Done }) {
+  const catalog = useApi(() => loadCatalog(), []);
+  const occurrences = useApi(() => api.occurrences({ state: 'SCHEDULED' }), []);
+  const [values, setValues] = useState<Values>({});
+  const pending = chargesToConfirm(occurrences.data ?? []);
+  const options = pending.map((o) => ({ id: o.id, label: `${o.concept} · due ${o.due_on} · ${formatAtoms(o.expected_atoms)} · ${o.account}` }));
+  const chosen = pending.find((o) => o.id === selected(options, values.occurrence)?.id);
+  // The card or account it is expected on comes first, so leaving it chosen keeps it.
+  const accounts = catalog.data ? scheduleAccounts(catalog.data).toSorted((a, b) =>
+    Number(b.financialAccountId === chosen?.account_id) - Number(a.financialAccountId === chosen?.account_id)) : [];
+
+  const nothingPending = occurrences.data !== undefined && pending.length === 0;
+  useEffect(() => { if (nothingPending) onDone('No automatic fixed charges to confirm'); }, [nothingPending, onDone]);
+
+  if (catalog.error ?? occurrences.error) return <Text color="red">{`Error: ${catalog.error ?? occurrences.error}`}</Text>;
+  if (!catalog.data || !chosen) return <Text dimColor>Loading…</Text>;
+  return (
+    <Form
+      title="CONFIRM AN AUTOMATIC CHARGE (empty keeps what was expected)"
+      fields={[
+        { name: 'occurrence', label: 'Fixed charge', kind: 'select', options },
+        { name: 'account', label: 'Charged to', kind: 'select', options: accountOptions(accounts) },
+        { name: 'date', label: 'Date', kind: 'date', placeholder: `(due ${chosen.due_on})` },
+        { name: 'amount', label: 'Amount', kind: 'amount', placeholder: `(expected ${formatAtoms(chosen.expected_atoms)})` },
+      ]}
+      values={values}
+      onChange={setValues}
+      onDone={onDone}
+      onSubmit={async () => {
+        const account = accounts.find((a) => a.ledgerAccountId === values.account) ?? accounts[0];
+        const request = confirmation(chosen, {
+          date: values.date ? date(values) : undefined,
+          financialAccountId: account?.financialAccountId,
+          amountAtoms: values.amount ? amount(values) : undefined,
+        });
+        const result = await api.confirmOccurrence(chosen.id, request);
+        return `${result.created ? 'Confirmed' : 'Already confirmed'} ${chosen.concept} due ${chosen.due_on}`;
       }}
     />
   );

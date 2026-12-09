@@ -32,7 +32,7 @@ describe('interactive menu', () => {
     const { lastFrame, stdin, unmount } = render(<App />);
     stdin.write('\u001B[A');
     await tick();
-    expect(lastFrame()).toContain('❯ Charge what is due');
+    expect(lastFrame()).toContain('❯ Confirm a fixed charge');
     unmount();
   });
 });

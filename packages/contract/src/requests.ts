@@ -142,6 +142,18 @@ export const createSchedule = z.object({
 /** Up to which date to create the occurrences of recurring rules (and, for charge-due, charge them). */
 export const scheduleHorizon = z.object({ until: isoDate });
 
+/**
+ * Confirms a fixed charge the bank charged by itself (auto-pay): records it as it
+ * really happened. Each field defaults to what was expected: the due date, the
+ * account of the fixed charge, and the expected amount.
+ */
+export const confirmOccurrence = z.object({
+  date: isoDate.optional(),
+  /** The financial account it was charged to, when not the expected one. */
+  accountId: id.optional(),
+  amountAtoms: positiveAtoms.optional(),
+});
+
 export const occurrencesQuery = z.object({
   state: z.enum(['SCHEDULED', 'FULFILLED', 'SKIPPED', 'CANCELLED']).optional(),
   from: isoDate.optional(),
@@ -156,6 +168,8 @@ export const debtReportQuery = z.object({ from: isoDate.optional(), to: isoDate.
 
 export type CreateCardInput = z.input<typeof createCard>;
 export type CreateCycleInput = z.input<typeof createCycle>;
+export type ConfirmOccurrenceInput = z.input<typeof confirmOccurrence>;
+export type ConfirmOccurrence = z.output<typeof confirmOccurrence>;
 export type UpdateCardInput = z.input<typeof updateCard>;
 export type EditTransactionInput = z.input<typeof editTransaction>;
 export type CorrectTransactionInput = z.input<typeof correctTransaction>;
