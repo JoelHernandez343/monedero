@@ -203,6 +203,7 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
       items: result.items.map((item) => ({
         occurrence_id: item.occurrenceId, schedule_id: item.scheduleId, concept: item.concept, kind: item.kind,
         date: item.date, atoms: money(item.atoms), account: item.account, closes_on: item.closesOn, scenario: item.scenario,
+        party: item.party ? result.partyName(item.party.id) : null, party_atoms: money(item.party?.atoms ?? 0n),
       })),
       fortnights: result.fortnights.map((f) => ({
         starts_on: f.startsOn, ends_on: f.endsOn, projected: f.projected,
@@ -211,6 +212,11 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
         card_payments_atoms: money(f.paid),
         budget: f.budgeted.map((b) => ({ month: b.month, atoms: money(b.remaining) })),
         budget_atoms: money(f.budgetPaid),
+        parties: f.parties.map((p) => ({
+          party: result.partyName(p.partyId), opening_atoms: money(p.opening), they_owe_atoms: money(p.theyOwe),
+          you_owe_atoms: money(p.youOwe), settle_atoms: money(p.settle), closing_atoms: money(p.closing),
+        })),
+        settlements_atoms: money(f.settled),
         fixed_atoms: money(f.fixed), left_atoms: money(f.left),
       })),
       budgets: result.budget.map(budgetMonthBody),

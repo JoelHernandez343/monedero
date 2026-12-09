@@ -314,6 +314,9 @@ export const projection = z.object({
     closes_on: nullable(isoDate),
     /** The scenario of a simulated movement; null when it is real. */
     scenario: nullable(z.string()),
+    /** Someone it moves the balance with: their share of it (positive), or what you owe them (negative). */
+    party: nullable(z.string()),
+    party_atoms: atomsText,
   })),
   /**
    * Fortnights from the current one: each starts with a salary (received or
@@ -333,6 +336,16 @@ export const projection = z.object({
     /** The remaining budget of each month paid in the fortnight. */
     budget: z.array(z.object({ month, atoms: atomsText })),
     budget_atoms: atomsText,
+    /** Each person's balance through the fortnight: what you owe them is paid in it; what they owe you is carried. */
+    parties: z.array(z.object({
+      party: z.string(),
+      opening_atoms: atomsText,
+      they_owe_atoms: atomsText,
+      you_owe_atoms: atomsText,
+      settle_atoms: atomsText,
+      closing_atoms: atomsText,
+    })),
+    settlements_atoms: atomsText,
     /** Fixed charges paid from cash in the fortnight. */
     fixed_atoms: atomsText,
     left_atoms: atomsText,

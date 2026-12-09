@@ -668,7 +668,7 @@ describe('projection', () => {
     const paidIn = (closesOn: string) => body.fortnights.find((f) => f.card_payments.some((p) => p.closes_on === closesOn))?.starts_on;
     assert.deepEqual([paidIn('2027-07-05'), paidIn('2027-08-05')], ['2027-07-15', '2027-08-15']);
     body.fortnights.forEach((f, i) => {
-      assert.equal(BigInt(f.left_atoms), BigInt(f.opening_atoms) + BigInt(f.income_atoms) - BigInt(f.card_payments_atoms) - BigInt(f.fixed_atoms) - BigInt(f.budget_atoms));
+      assert.equal(BigInt(f.left_atoms), BigInt(f.opening_atoms) + BigInt(f.income_atoms) - BigInt(f.card_payments_atoms) - BigInt(f.fixed_atoms) - BigInt(f.budget_atoms) - BigInt(f.settlements_atoms));
       if (i > 0) assert.equal(f.opening_atoms, body.fortnights[i - 1]?.left_atoms);
     });
     assert.deepEqual(body.fortnights.slice(1).map((f) => f.income_atoms), [mxn(10_000), mxn(10_000), mxn(10_000), mxn(10_000)]);
@@ -952,5 +952,26 @@ describe('people: shared purchases, obligations, and settlements', () => {
       recurring: { direction: 'INFLOW', expectedAtoms: mxn(1), cadence: 'MONTHLY', payeePartyId: SAM_PARTY },
     });
     assert.equal(income.status, 400);
+  });
+
+  test('project what is owed both ways, and settle each fortnight what you owe', async () => {
+    const projection = responses.projection.parse((await request('GET', '/reports/projection?asOf=2028-01-20&until=2028-03-31')).body);
+    const allowance = projection.items.find((i) => i.concept === 'Allowance' && i.date === '2028-02-15');
+    assert.deepEqual([allowance?.party, allowance?.party_atoms, allowance?.closes_on], ['Sam', mxn(-1_000), null]);
+    const drill = projection.items.find((i) => i.concept === 'Drill');
+    assert.deepEqual([drill?.party, drill?.party_atoms], ['Sam', mxn(100)]);
+
+    // Sam's balance carries from one fortnight to the next; what you owe is paid in the fortnight.
+    const sam = projection.fortnights.map((f) => f.parties.find((p) => p.party === 'Sam'));
+    sam.forEach((p, i) => {
+      if (!p) return;
+      const balance = BigInt(p.opening_atoms) + BigInt(p.they_owe_atoms) - BigInt(p.you_owe_atoms);
+      assert.equal(BigInt(p.settle_atoms), balance < 0n ? -balance : 0n);
+      assert.equal(BigInt(p.closing_atoms), balance + BigInt(p.settle_atoms));
+      const next = sam[i + 1];
+      if (next) assert.equal(next.opening_atoms, p.closing_atoms);
+    });
+    assert.ok(sam.some((p) => p && BigInt(p.you_owe_atoms) >= BigInt(mxn(1_000))));
+    projection.fortnights.forEach((f) => assert.equal(BigInt(f.settlements_atoms), f.parties.reduce((sum, p) => sum + BigInt(p.settle_atoms), 0n)));
   });
 });

@@ -25,6 +25,10 @@ export interface ProjectedItem {
   onCard: boolean;
   /** The scenario of a simulated movement; null when it is real. */
   scenario: string | null;
+  /** Someone it moves the balance with: their share (positive), or what you owe them (negative). */
+  party: { id: string; atoms: bigint } | null;
+  /** Owed to someone: no card or cash moves until it is settled. */
+  owed: boolean;
 }
 
 export interface ProjectedCycle {
@@ -84,7 +88,7 @@ export async function projection(db: Database, workspaceId: string, asOf: string
   // Real plans, and the simulated ones of the scenarios asked for.
   const included = (scenarioId: string | null) => scenarioId === null || simulations.has(scenarioId);
   const scenarioName = (scenarioId: string | null) => (scenarioId === null ? null : simulations.get(scenarioId) ?? null);
-  const [allStored, allRules, cards, cycles, available, salaryDates, budgets] = await Promise.all([
+  const [allStored, allRules, cards, cycles, available, salaryDates, budgets, partyBalances, parties] = await Promise.all([
     occurrenceQuery(db, workspaceId).where('o.state', '=', 'SCHEDULED').where('s.status', '=', 'ACTIVE').execute(),
     activeRules(db, workspaceId),
     db.selectFrom('financial_account')
@@ -104,6 +108,8 @@ export async function projection(db: Database, workspaceId: string, asOf: string
     availableOn(db, workspaceId, asOf),
     salaryDeposits(db, workspaceId),
     budgetRules(db, workspaceId),
+    balancesWithPeople(db, workspaceId, asOf),
+    db.selectFrom('party').select(['id', 'display_name']).where('workspace_id', '=', workspaceId).execute(),
   ]);
 
   const stored = allStored.filter((o) => included(o.scenario_id));
@@ -129,13 +135,13 @@ export async function projection(db: Database, workspaceId: string, asOf: string
     scheduleType === 'INSTALLMENT' ? 'INSTALLMENT' : direction === 'INFLOW' ? 'INCOME' : 'FIXED';
   const fromStored: ProjectedItem[] = stored.map((o) => ({
     occurrenceId: o.id, scheduleId: o.schedule_id, concept: o.concept, kind: kindOf(o.schedule_type, o.direction), date: o.due_on,
-    atoms: o.expected_amount_atoms, accountId: o.account_id, account: o.account, onCard: o.account_type === 'CREDIT_CARD',
-    scenario: scenarioName(o.scenario_id),
+    atoms: o.expected_amount_atoms, accountId: o.account_id, account: o.account, onCard: o.account_type === 'CREDIT_CARD' && o.payee_party_id === null,
+    scenario: scenarioName(o.scenario_id), ...withPeople(o, o.expected_amount_atoms),
   }));
   const fromRules: ProjectedItem[] = rules.flatMap((rule) => recurringDates(rule, rule.last?.due_on, until).map((date) => ({
     occurrenceId: null, scheduleId: rule.id, concept: rule.concept, kind: kindOf('RECURRING', rule.direction), date,
-    atoms: rule.expected_amount_atoms, accountId: rule.account_id, account: rule.account, onCard: rule.account_type === 'CREDIT_CARD',
-    scenario: scenarioName(rule.scenario_id),
+    atoms: rule.expected_amount_atoms, accountId: rule.account_id, account: rule.account, onCard: rule.account_type === 'CREDIT_CARD' && rule.payee_party_id === null,
+    scenario: scenarioName(rule.scenario_id), ...withPeople(rule, rule.expected_amount_atoms),
   })));
 
   const received = (date: string) => salaryDates.some((deposit) => daysBetween(deposit, date) <= RECEIVED_WITHIN_DAYS);
@@ -181,10 +187,11 @@ export async function projection(db: Database, workspaceId: string, asOf: string
 
   const budget = await budgetMonths({ db, workspaceId, asOf, months, rules: budgets, placed, cycles: book.all() });
   const fortnights = fortnightsOf({
-    asOf, until, available, placed, statements, budget,
+    asOf, until, available, placed, statements, budget, partyBalances,
     currentStart: salaryDates.filter((date) => date <= asOf).at(-1) ?? asOf,
   });
-  return { asOf, until, statements, items: placed, budget, fortnights };
+  const partyNames = new Map(parties.map((party) => [party.id, party.display_name]));
+  return { asOf, until, statements, items: placed, budget, fortnights, partyName: (id: string) => partyNames.get(id) ?? id };
 }
 
 /** Until the statement of the last MSI installment is due, or a month ahead without installments. */
@@ -256,6 +263,8 @@ interface FortnightInput {
   placed: (ProjectedItem & { closesOn: string | null })[];
   statements: (ProjectedCycle & { total: bigint })[];
   budget: ProjectedBudget[];
+  /** What each person's balance is on `asOf`, by party id (positive: they owe you). */
+  partyBalances: Map<string, bigint>;
 }
 
 
@@ -264,7 +273,7 @@ interface FortnightInput {
  * salary after it. A statement is paid in the fortnight holding the day before it
  * is due, or now if that day has passed.
  */
-function fortnightsOf({ asOf, until, currentStart, available, placed, statements, budget }: FortnightInput) {
+function fortnightsOf({ asOf, until, currentStart, available, placed, statements, budget, partyBalances }: FortnightInput) {
   const expectedStarts = placed.filter((item) => item.kind === 'INCOME' && item.date > asOf).map((item) => item.date);
   const starts = [currentStart, ...new Set(expectedStarts)];
   const ranges = starts.map((startsOn, i) => {
@@ -274,18 +283,32 @@ function fortnightsOf({ asOf, until, currentStart, available, placed, statements
 
   const inRange = (date: string, range: { startsOn: string; endsOn: string }) => range.startsOn <= date && date <= range.endsOn;
 
-  return ranges.reduce<{ opening: bigint; rows: FortnightRow[] }>((acc, range) => {
+  return ranges.reduce<{ opening: bigint; people: Map<string, bigint>; rows: FortnightRow[] }>((acc, range) => {
     const fromNow = (date: string) => date >= asOf && inRange(date, range);
     const income = sum(placed.filter((item) => item.kind === 'INCOME' && fromNow(item.date)).map((item) => item.atoms));
     const payments = statements.filter((cycle) => cycle.total > 0n && inRange(payOn(cycle, asOf), range));
     const paid = sum(payments.map((cycle) => cycle.total));
-    const fixed = sum(placed.filter((item) => item.kind === 'FIXED' && !item.onCard && fromNow(item.date)).map((item) => item.atoms));
+    // What is owed to someone leaves cash only when it is settled.
+    const fixed = sum(placed.filter((item) => item.kind === 'FIXED' && !item.onCard && !item.owed && fromNow(item.date)).map((item) => item.atoms));
     const budgeted = budget.filter((month) => month.remaining > 0n && inRange(month.paysOn, range));
     const budgetPaid = sum(budgeted.map((month) => month.remaining));
-    const left = acc.opening + income - paid - fixed - budgetPaid;
-    const row = { ...range, opening: acc.opening, income, payments, paid, fixed, budgeted, budgetPaid, left };
-    return { opening: left, rows: [...acc.rows, row] };
-  }, { opening: available, rows: [] }).rows;
+    // Each person's balance through the fortnight: what you owe is paid in it,
+    // what they owe you is carried to the next one.
+    const parties = [...new Set([...acc.people.keys(), ...placed.flatMap((item) => (item.party ? [item.party.id] : []))])].flatMap((id) => {
+      const opening = acc.people.get(id) ?? 0n;
+      const effects = placed.flatMap(({ party, date }) => (party?.id === id && inRange(date > asOf ? date : asOf, range) ? [party.atoms] : []));
+      const theyOwe = sum(effects.filter((atoms) => atoms > 0n));
+      const youOwe = -sum(effects.filter((atoms) => atoms < 0n));
+      const balance = opening + theyOwe - youOwe;
+      const settle = balance < 0n ? -balance : 0n;
+      return opening === 0n && effects.length === 0 ? [] : [{ partyId: id, opening, theyOwe, youOwe, settle, closing: balance + settle }];
+    });
+    const settled = sum(parties.map((p) => p.settle));
+    const left = acc.opening + income - paid - fixed - budgetPaid - settled;
+    const row = { ...range, opening: acc.opening, income, payments, paid, fixed, budgeted, budgetPaid, parties, settled, left };
+    const people = new Map([...acc.people, ...parties.map((p) => [p.partyId, p.closing] as const)]);
+    return { opening: left, people, rows: [...acc.rows, row] };
+  }, { opening: available, people: partyBalances, rows: [] }).rows;
 }
 
 export interface FortnightRow {
@@ -299,7 +322,37 @@ export interface FortnightRow {
   fixed: bigint;
   budgeted: ProjectedBudget[];
   budgetPaid: bigint;
+  parties: { partyId: string; opening: bigint; theyOwe: bigint; youOwe: bigint; settle: bigint; closing: bigint }[];
+  settled: bigint;
   left: bigint;
+}
+
+/** How a plan moves the balance with someone: their share of each charge, or all of it owed to them. */
+function withPeople(
+  plan: { shared_with_party_id: string | null; share_numerator: number | null; share_denominator: number | null; payee_party_id: string | null },
+  atoms: bigint,
+): Pick<ProjectedItem, 'party' | 'owed'> {
+  if (plan.payee_party_id) return { party: { id: plan.payee_party_id, atoms: -atoms }, owed: true };
+  if (plan.shared_with_party_id && plan.share_numerator !== null && plan.share_denominator !== null) {
+    return { party: { id: plan.shared_with_party_id, atoms: atoms * BigInt(plan.share_numerator) / BigInt(plan.share_denominator) }, owed: false };
+  }
+  return { party: null, owed: false };
+}
+
+/** Each person's balance on a date (positive: they owe you), by party id. */
+async function balancesWithPeople(db: Database, workspaceId: string, date: string): Promise<Map<string, bigint>> {
+  const rows = await db
+    .selectFrom('ledger_entry as e')
+    .innerJoin('ledger_account as a', 'a.id', 'e.ledger_account_id')
+    .select((eb) => ['a.party_id', sql<bigint>`coalesce(sum(${eb.ref('e.amount_atoms')}), 0)::bigint`.as('balance')])
+    .where('e.workspace_id', '=', workspaceId)
+    .where('a.role', '=', 'RECEIVABLE')
+    .where('e.status', '=', 'POSTED')
+    .where('e.reality', '=', 'ACTUAL')
+    .where('e.effective_date', '<=', date)
+    .groupBy('a.party_id')
+    .execute();
+  return new Map(rows.flatMap((row) => (row.party_id ? [[row.party_id, row.balance] as const] : [])));
 }
 
 /** What can be spent at the end of a date: the balance of every ENVELOPE_AVAILABLE account. */
