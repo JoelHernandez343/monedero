@@ -65,7 +65,8 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
           workspace_id: workspaceId,
           total_amount_atoms: input.installment.totalAtoms,
           installment_count: input.installment.installmentCount,
-          rounding_mode: input.installment.roundingMode,
+          // Installments are split in whole cents and the last absorbs the rest.
+          rounding_mode: 'LAST_ABSORBS',
         }).execute();
       }
       if (input.recurring) {

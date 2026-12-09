@@ -302,7 +302,7 @@ describe('scheduled charges', () => {
     const phone = await occurrences('Phone');
     // The card closes on the 5th: the cycle of March 10 closes April 5, so the next installment is April 6.
     assert.deepEqual(phone.map((o: { due_on: string; expected_atoms: string }) => [o.due_on, o.expected_atoms]),
-      [['2027-03-10', '3333333'], ['2027-04-06', '3333333'], ['2027-05-06', '3333334']]);
+      [['2027-03-10', '3333300'], ['2027-04-06', '3333300'], ['2027-05-06', '3333400']]); // whole cents, the last absorbs the rest
   });
 
   test('charges the MSI due once and leaves fixed charges waiting', async () => {

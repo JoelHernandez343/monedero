@@ -129,7 +129,6 @@ export const createSchedule = z.object({
   installment: z.object({
     totalAtoms: positiveAtoms,
     installmentCount: z.number().int().positive().max(SMALLINT),
-    roundingMode: z.enum(['HALF_EVEN', 'HALF_UP', 'LAST_ABSORBS']).default('LAST_ABSORBS'),
   }).optional(),
   recurring: z.object({
     direction: z.enum(['INFLOW', 'OUTFLOW']),
@@ -149,8 +148,8 @@ export const createSchedule = z.object({
   occurrences: z.array(occurrence).default([]),
 })
   .refine((s) => s.endsOn === undefined || s.endsOn >= s.startsOn, { message: 'endsOn must not be before startsOn', path: ['endsOn'] })
-  .refine((s) => !s.installment || s.installment.totalAtoms >= BigInt(s.installment.installmentCount),
-    { message: 'Each installment needs at least one atom', path: ['installment', 'totalAtoms'] })
+  .refine((s) => !s.installment || s.installment.totalAtoms >= BigInt(s.installment.installmentCount) * 100n,
+    { message: 'Each installment needs at least a cent', path: ['installment', 'totalAtoms'] })
   .refine((s) => {
     const share = [s.recurring?.sharedWithPartyId, s.recurring?.shareNumerator, s.recurring?.shareDenominator];
     return share.every((value) => value === undefined) || share.every((value) => value !== undefined);

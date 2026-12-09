@@ -64,7 +64,7 @@ function scheduleRequest(schedule: PlanSchedule, accountId: string, partyId: (na
     startsOn: schedule.startsOn,
     ...(schedule.endsOn ? { endsOn: schedule.endsOn } : {}),
     ...(installment ? {
-      installment: { totalAtoms: String(installment.totalAtoms), installmentCount: installment.installmentCount, roundingMode: 'LAST_ABSORBS' },
+      installment: { totalAtoms: String(installment.totalAtoms), installmentCount: installment.installmentCount },
     } : {}),
     ...(recurring ? {
       recurring: {

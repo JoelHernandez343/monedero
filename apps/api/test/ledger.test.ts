@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { uuidv7 } from '../src/ids.ts';
 import { imbalance } from '../src/ledger/post-transaction.ts';
 import { newCycleDates } from '../src/ledger/card-cycles.ts';
-import { chargeKey, recurringDates } from '../src/ledger/schedules.ts';
+import { chargeKey, installmentOccurrences, recurringDates } from '../src/ledger/schedules.ts';
 
 describe('imbalance', () => {
   test('is zero when debits equal credits', () => {
@@ -66,5 +66,16 @@ describe('newCycleDates', () => {
   test('fits between known cycles', () => {
     const known = [{ starts_on: '2027-06-06', closes_on: '2027-07-08', due_on: '2027-07-28' }];
     expect(newCycleDates(known, terms, '2027-07-20').starts_on).toBe('2027-07-09');
+  });
+});
+
+describe('installmentOccurrences', () => {
+  test('splits in whole cents and leaves the rest to the last', () => {
+    // MXN 1,000 in 3: 333.33 + 333.33 + 333.34.
+    expect(installmentOccurrences('2027-03-10', 10_000_000n, 3, 5).map((o) => o.expectedAtoms)).toEqual([3_333_300n, 3_333_300n, 3_333_400n]);
+  });
+
+  test('charges the first on the purchase date and the next on the first day of each following cycle', () => {
+    expect(installmentOccurrences('2027-03-10', 10_000_000n, 3, 5).map((o) => o.dueOn)).toEqual(['2027-03-10', '2027-04-06', '2027-05-06']);
   });
 });

@@ -17,16 +17,19 @@ const closingOf = (date: string, closingDay: number) => {
   return thisMonth >= date ? thisMonth : addMonths(thisMonth, 1, closingDay);
 };
 
+/** Statements charge whole cents: 1 cent = 100 atoms. */
+const CENT = 100n;
+
 /**
  * Installments of a plan: the first on the purchase date, each next one on the
  * first day of the following card cycle (monthly without a closing day). Equal
- * amounts; the last absorbs the rounding.
+ * amounts in whole cents, as statements show them; the last absorbs the rest.
  */
 export function installmentOccurrences(startsOn: string, totalAtoms: bigint, count: number, closingDay: number | null): Occurrence[] {
-  const each = totalAtoms / BigInt(count);
+  const each = totalAtoms / BigInt(count) / CENT * CENT;
   const dates = Array.from({ length: count }).reduce<string[]>((due, _, i) => {
-    if (i === 0) return [startsOn];
-    const previous = due.at(-1)!;
+    const previous = due.at(-1);
+    if (previous === undefined) return [startsOn];
     return [...due, closingDay ? addDays(closingOf(previous, closingDay), 1) : addMonths(startsOn, i)];
   }, []);
   return dates.map((dueOn, i) => ({
