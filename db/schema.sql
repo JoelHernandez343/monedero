@@ -159,7 +159,12 @@ create table ledger_account (
   display_name text,
   account_class text not null check (account_class in
     ('ASSET', 'LIABILITY', 'INCOME', 'EXPENSE', 'EQUITY', 'MEMO')),
-  role text not null,
+  -- What the account is for. Reports and posting rules go by role, not by code:
+  -- PHYSICAL_CASH is the parent of a cash account's envelopes (ENVELOPE_*);
+  -- IMPORT_CLEARING balances what the importer cannot place yet.
+  role text not null check (role in (
+    'PHYSICAL_CASH', 'ENVELOPE_AVAILABLE', 'ENVELOPE_RESERVED', 'CARD_LIABILITY',
+    'RECEIVABLE', 'EXPENSE', 'INCOME', 'OPENING_BALANCE', 'IMPORT_CLEARING')),
   normal_balance text not null check (normal_balance in ('DEBIT', 'CREDIT')),
   allows_direct_posting boolean not null default true,
   active boolean not null default true,

@@ -165,7 +165,8 @@ describe('accounts, cycles, and schedules', () => {
       [edited.body.stable_name, edited.body.credit_limit_atoms, edited.body.closing_day, edited.body.status, edited.body.aliases.length],
       ['Renamed card', mxn(40_000), 12, 'CLOSED', 2],
     );
-    assert.ok(edited.body.closed_on);
+    // Closed today where the workspace is (America/Mexico_City), not in UTC.
+    assert.equal(edited.body.closed_on, new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date()));
 
     // The importer still sends the old name with its aliases: same card, no duplicate.
     const again = await request('POST', '/accounts', {

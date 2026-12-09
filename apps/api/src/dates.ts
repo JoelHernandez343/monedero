@@ -24,3 +24,12 @@ export function addMonths(date: string, months: number, day = parse(date).getUTC
   d.setUTCMonth(d.getUTCMonth() + months);
   return dayOfMonth(format(d), day);
 }
+
+/**
+ * Today's date in a time zone, e.g. the workspace's: in Mexico City, 9 p.m. on
+ * the 8th is already the 9th in UTC, but the date there is still the 8th.
+ */
+export function todayIn(timeZone: string, now: Date = new Date()): string {
+  // en-CA formats dates as YYYY-MM-DD.
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}

@@ -2,6 +2,7 @@ import { requests, type responses } from '@monedero/contract';
 import { Hono } from 'hono';
 import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
+import { todayIn } from '../dates.ts';
 import { type Body, money, slug, validator } from '../http.ts';
 import { retryOnConflict } from '../db/writes.ts';
 import { uuidv7 } from '../ids.ts';
@@ -131,7 +132,7 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
         ...(input.closingDay !== undefined ? { closing_day: input.closingDay } : {}),
         ...(input.paymentWindowDays !== undefined ? { payment_window_days: input.paymentWindowDays } : {}),
         ...(input.status !== undefined && input.status !== current.status
-          ? { status: input.status, closed_on: input.status === 'CLOSED' ? new Date().toISOString().slice(0, 10) : null }
+          ? { status: input.status, closed_on: input.status === 'CLOSED' ? todayIn(await workspaceTimeZone(db, workspaceId)) : null }
           : {}),
       };
       if (Object.keys(changes).length > 0) {
@@ -187,6 +188,12 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
   });
 
   return app;
+}
+
+/** The workspace's time zone: dates like a card's closing are the date there. */
+async function workspaceTimeZone(db: Database, workspaceId: string): Promise<string> {
+  const workspace = await db.selectFrom('workspace').select('timezone').where('id', '=', workspaceId).executeTakeFirstOrThrow();
+  return workspace.timezone;
 }
 
 /** An existing card: by one of its aliases first (so a renamed card is still found), then by name. */

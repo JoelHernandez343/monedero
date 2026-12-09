@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { todayIn } from '../src/dates.ts';
 import { batches, retryOnConflict } from '../src/db/writes.ts';
 import { uuidv7 } from '../src/ids.ts';
 import { imbalance } from '../src/ledger/post-transaction.ts';
@@ -121,5 +122,13 @@ describe('batches', () => {
   test('splits rows into batches of at most the given size', () => {
     expect(batches([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
     expect(batches([], 2)).toEqual([]);
+  });
+});
+
+describe('todayIn', () => {
+  test('is the date in the time zone, not in UTC', () => {
+    // 03:00 UTC on the 9th is 9 p.m. on the 8th in Mexico City.
+    expect(todayIn('America/Mexico_City', new Date('2026-12-09T03:00:00Z'))).toBe('2026-12-08');
+    expect(todayIn('UTC', new Date('2026-12-09T03:00:00Z'))).toBe('2026-12-09');
   });
 });
