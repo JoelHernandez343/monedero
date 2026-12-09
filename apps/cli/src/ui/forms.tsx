@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { useEffect, useState } from 'react';
-import { Text } from 'ink';
+import { Box, Text } from 'ink';
 import type { PostTransactionInput } from '@monedero/contract';
 import { api, type TransactionDetail } from '../api.ts';
 import { addDays, today } from '../dates.ts';
 import { formatAtoms, parseAmountToAtoms } from '../money.ts';
 import {
-  type Catalog, type Choice, adjustment, cardPayment, cards, cashAccounts, chargesToConfirm, confirmation, corrected, cycleToPay, fixedCharge, msiPurchase, openFixedCharges,
+  type Catalog, type Choice, CANCEL_MODES, cancellablePlans, cancellationPreview, purchaseCancellation, adjustment, cardPayment, cards, cashAccounts, chargesToConfirm, confirmation, corrected, cycleToPay, fixedCharge, msiPurchase, openFixedCharges,
   scheduleAccounts, suggestFixedCharge, envelopeMove, envelopes, expense,
   expenseCategories, income, incomeSources, loadCatalog, paymentSources, receivables, record, refund, reimbursement,
 } from '../movements.ts';
@@ -618,5 +618,54 @@ export function ConfirmChargeForm({ onDone }: { onDone: Done }) {
         return `${result.created ? 'Confirmed' : 'Already confirmed'} ${chosen.concept} due ${chosen.due_on}`;
       }}
     />
+  );
+}
+
+/** The bank cancelled an MSI purchase; a preview says what will be recorded before saving. */
+export function CancelPurchaseForm({ onDone }: { onDone: Done }) {
+  const schedules = useApi(() => api.schedules(), []);
+  const [values, setValues] = useState<Values>({ date: today() });
+  const plans = cancellablePlans(schedules.data ?? []);
+  const planOptions = plans.map((s) => ({ id: s.id, label: `${s.concept} · ${s.account} · ${s.fulfilled}/${s.fulfilled + s.pending} paid` }));
+  const plan = plans.find((s) => s.id === selected(planOptions, values.plan)?.id);
+  const modeOptions = CANCEL_MODES.map((m) => ({ id: m.mode, label: m.label }));
+  const mode = CANCEL_MODES.find((m) => m.mode === selected(modeOptions, values.mode)?.id)?.mode ?? 'KEEP_INSTALLMENTS';
+  const nothingToCancel = schedules.data !== undefined && plans.length === 0;
+  useEffect(() => { if (nothingToCancel) onDone('No MSI purchases to cancel'); }, [nothingToCancel, onDone]);
+
+  if (schedules.error) return <Text color="red">{`Error: ${schedules.error}`}</Text>;
+  if (!plan) return <Text dimColor>Loading…</Text>;
+  const request = () => purchaseCancellation({
+    mode,
+    date: date(values),
+    refundAtoms: values.refund ? amount(values, 'refund') : undefined,
+    settleAtoms: values.settle ? amount(values, 'settle') : undefined,
+  });
+  const preview = (() => {
+    try { return cancellationPreview(plan, request()); } catch (error) { return [error instanceof Error ? error.message : String(error)]; }
+  })();
+  return (
+    <Box flexDirection="column">
+      <Form
+        title="CANCEL AN MSI PURCHASE (what was already charged stays)"
+        fields={[
+          { name: 'plan', label: 'Purchase', kind: 'select', options: planOptions },
+          { name: 'mode', label: 'The bank', kind: 'select', options: modeOptions },
+          DATE,
+          ...(mode === 'UNTRACK' ? [] : [{ name: 'refund', label: 'Refund', kind: 'amount', placeholder: `(total ${formatAtoms(plan.total_amount_atoms ?? '0')})` } satisfies Field]),
+          ...(mode === 'SETTLE' ? [{ name: 'settle', label: 'Charged at once', kind: 'amount', placeholder: `(left ${formatAtoms(plan.pending_atoms)})` } satisfies Field] : []),
+        ]}
+        values={values}
+        onChange={setValues}
+        onDone={onDone}
+        onSubmit={async () => {
+          const result = await api.cancelPurchase(plan.id, request());
+          return `${plan.concept}: ${result.created ? 'cancelled' : 'already cancelled'} (${result.status.toLowerCase()})`;
+        }}
+      />
+      <Box flexDirection="column" marginTop={1}>
+        {preview.map((line) => <Text key={line} color="yellow">{`  ${line}`}</Text>)}
+      </Box>
+    </Box>
   );
 }

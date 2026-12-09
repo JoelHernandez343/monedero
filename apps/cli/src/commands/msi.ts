@@ -1,8 +1,8 @@
 import { api } from '../api.ts';
-import { dateOption, parse, positiveIntOption, required, UsageError } from '../cli.ts';
+import { type Command, dateOption, parse, pick, positiveIntOption, required, UsageError } from '../cli.ts';
 import { addDays, today } from '../dates.ts';
 import { formatAtoms } from '../money.ts';
-import { cards, fixedCharge, loadCatalog, msiPurchase, scheduleAccounts } from '../movements.ts';
+import { CANCEL_MODES, cancellablePlans, cancellationPreview, cards, fixedCharge, loadCatalog, msiPurchase, purchaseCancellation, scheduleAccounts } from '../movements.ts';
 import { emit } from '../output.ts';
 import { amountOption, choose, subcommand } from './movement.ts';
 
@@ -13,7 +13,7 @@ A purchase on interest-free installments. The first installment is charged on th
 purchase date, the rest on the first day of each following card cycle, when
 \`monedero schedules charge\` runs.`;
 
-export const msi = subcommand('add', msiUsage, async (args, output) => {
+const add = subcommand('add', msiUsage, async (args, output) => {
   const { values } = parse(args, {
     card: { type: 'string' }, concept: { type: 'string' }, total: { type: 'string' }, installments: { type: 'string' },
     date: { type: 'string' }, key: { type: 'string' },
@@ -36,6 +36,40 @@ export const msi = subcommand('add', msiUsage, async (args, output) => {
     '',
   ].join('\n'));
 });
+
+const cancelUsage = `Usage: monedero msi cancel <concept> --mode keep|settle|untrack [--date YYYY-MM-DD]
+                           [--refund AMOUNT] [--settle AMOUNT] [--json]
+
+The bank cancelled an MSI purchase. What was already charged stays.
+  --mode keep      it refunded the purchase and keeps charging the installments
+  --mode settle    it refunded the purchase and charged the installments left at once
+  --mode untrack   no refund: the installments left are just not charged
+  --date           when it refunded (and charged) it (default: today)
+  --refund         the refund, if not the plan's total
+  --settle         settling: what it charged, if not the sum of the installments left`;
+
+const cancel = subcommand('cancel', cancelUsage, async (args, output) => {
+  const { values, positionals } = parse(args, {
+    mode: { type: 'string' }, date: { type: 'string' }, refund: { type: 'string' }, settle: { type: 'string' },
+  }, cancelUsage);
+  const plans = cancellablePlans(await api.schedules());
+  const plan = pick(plans, required(positionals[0], 'the concept of the MSI plan', cancelUsage), (s) => [s.concept, s.id], 'MSI plan');
+  const { mode } = pick(CANCEL_MODES, required(values.mode, '--mode', cancelUsage), (m) => m.names, 'mode');
+  const request = purchaseCancellation({
+    mode,
+    date: dateOption(values.date, '--date') ?? today(),
+    refundAtoms: values.refund === undefined ? undefined : amountOption(values.refund, cancelUsage),
+    settleAtoms: values.settle === undefined ? undefined : amountOption(values.settle, cancelUsage),
+  });
+  const result = await api.cancelPurchase(plan.id, request);
+  emit(result, output, (r) => ['', `  ${plan.concept}: ${r.created ? 'cancelled' : 'already cancelled'} (${r.status.toLowerCase()})`,
+    ...cancellationPreview(plan, request).map((line) => `    ${line}`), ''].join('\n'));
+});
+
+export const msi: Command = {
+  usage: `${msiUsage}\n\n${cancelUsage}`,
+  run: (args, output) => (args[0] === 'cancel' ? cancel.run(args, output) : add.run(args, output)),
+};
 
 const fixedUsage = `Usage: monedero fixed add --account NAME --concept TEXT --amount AMOUNT [--day N] [--auto-pay]
                           [--shared-with NAME [--share 1/2]] [--from YYYY-MM-DD] [--key KEY] [--json]

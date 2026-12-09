@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import type { CardCycle, Occurrence } from '../src/api.ts';
+import type { CardCycle, Occurrence, ScheduleSummary } from '../src/api.ts';
 import {
   type Catalog, cardPayment, cards, cashAccounts, corrected, cycleToPay, envelopeMove, envelopes, expense, fixedCharge, msiPurchase,
-  chargesToConfirm, confirmation, expectedIncome, openFixedCharges, receivables, refund, suggestFixedCharge,
+  cancellationPreview, chargesToConfirm, confirmation, purchaseCancellation, expectedIncome, openFixedCharges, receivables, refund, suggestFixedCharge,
 } from '../src/movements.ts';
 
 const id = (n: number) => `00000000-0000-7000-8000-${String(n).padStart(12, '0')}`;
@@ -172,5 +172,29 @@ describe('fixed charges', () => {
     expect(() => msiPurchase({ card, concept: 'Phone', totalAtoms: 10n, installments: 1, date: '2027-03-10' })).toThrow('at least 2');
     expect(fixedCharge({ account: card, concept: 'Music', amountAtoms: 200n, day: 15, autoPay: true, sharedWith: { partyId: id(102), numerator: 1, denominator: 2 }, startsOn: '2027-03-01' }).recurring)
       .toEqual({ direction: 'OUTFLOW', cadence: 'MONTHLY', expectedAtoms: '200', autoPay: true, expectedDay: 15, sharedWithPartyId: id(102), shareNumerator: 1, shareDenominator: 2 });
+  });
+});
+
+describe('cancelling an MSI purchase', () => {
+  const summary: ScheduleSummary = {
+    id: id(900), schedule_type: 'INSTALLMENT', concept: 'Laptop', status: 'ACTIVE', starts_on: '2027-01-10', ends_on: null, account: 'Card A',
+    total_amount_atoms: '30000000', installment_count: 3, direction: null, expected_amount_atoms: null, cadence: null,
+    fulfilled: 2, pending: 1, pending_atoms: '10000000', next_due_on: '2027-03-06',
+  };
+
+  test('sends only the amounts that apply to the mode', () => {
+    expect(purchaseCancellation({ mode: 'UNTRACK', date: '2027-03-01', refundAtoms: 5n, settleAtoms: 5n })).toEqual({ mode: 'UNTRACK', date: '2027-03-01' });
+    expect(purchaseCancellation({ mode: 'KEEP_INSTALLMENTS', date: '2027-03-01', refundAtoms: 5n, settleAtoms: 5n }))
+      .toEqual({ mode: 'KEEP_INSTALLMENTS', date: '2027-03-01', refundAtoms: '5' });
+    expect(() => purchaseCancellation({ mode: 'SETTLE', date: '2027-03-01', settleAtoms: 0n })).toThrow();
+  });
+
+  test('says what will be recorded', () => {
+    expect(cancellationPreview(summary, { mode: 'SETTLE', date: '2027-03-01' })).toEqual([
+      'Refund of $3,000.00 to Card A on 2027-03-01.',
+      'A charge of $1,000.00 for the 1 installments left ($1,000.00), then the plan ends.',
+    ]);
+    expect(cancellationPreview(summary, { mode: 'KEEP_INSTALLMENTS', date: '2027-03-01', refundAtoms: '25000000' })[0]).toContain('$2,500.00');
+    expect(cancellationPreview({ ...summary, pending: 0, pending_atoms: '0' }, { mode: 'SETTLE', date: '2027-03-01' })[0]).toContain('already charged');
   });
 });

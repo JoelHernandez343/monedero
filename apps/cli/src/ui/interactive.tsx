@@ -4,7 +4,7 @@ import { apiUrl } from '../api.ts';
 import { FortnightWizard } from './fortnight.tsx';
 import { CaptureContext } from './hooks.ts';
 import {
-  ChargeDueForm, ConfirmChargeForm, EnvelopeForm, ExpenseForm, FixedChargeForm, IncomeForm, MsiForm, PaymentForm, RefundForm, ReimbursementForm,
+  CancelPurchaseForm, ChargeDueForm, ConfirmChargeForm, EnvelopeForm, ExpenseForm, FixedChargeForm, IncomeForm, MsiForm, PaymentForm, RefundForm, ReimbursementForm,
 } from './forms.tsx';
 import { BalancesView, CardsView, SchedulesView, SpendingView, TransactionsView } from './views.tsx';
 
@@ -26,6 +26,7 @@ const MENU: Entry[] = [
   { label: 'Someone pays you back', hint: 'What they owed you', form: true, render: (done) => <ReimbursementForm onDone={done} /> },
   { label: 'Record a refund', hint: 'Money returned for a purchase', form: true, render: (done) => <RefundForm onDone={done} /> },
   { label: 'Buy on MSI', hint: 'Interest-free installments, charged cycle by cycle', form: true, render: (done) => <MsiForm onDone={done} /> },
+  { label: 'Cancel an MSI purchase', hint: 'Refunded with installments kept or settled, or just untracked', form: true, render: (done) => <CancelPurchaseForm onDone={done} /> },
   { label: 'Add a fixed charge', hint: 'Monthly, automatic or paid by hand', form: true, render: (done) => <FixedChargeForm onDone={done} /> },
   { label: 'Charge what is due', hint: 'MSI installments due up to a date', form: true, render: (done) => <ChargeDueForm onDone={done} /> },
   { label: 'Confirm a fixed charge', hint: 'A fixed charge the bank charged: when, where, and how much', form: true, render: (done) => <ConfirmChargeForm onDone={done} /> },

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import type { ConfirmOccurrenceInput, CreateScheduleInput, PostTransactionInput } from '@monedero/contract';
-import { api, type Account, type CardCycle, type Category, type LedgerAccount, type Occurrence, type Party, type TransactionDetail } from './api.ts';
+import type { CancelPurchaseInput, ConfirmOccurrenceInput, CreateScheduleInput, PostTransactionInput } from '@monedero/contract';
+import { formatAtoms } from './money.ts';
+import { api, type Account, type CardCycle, type Category, type LedgerAccount, type Occurrence, type Party, type ScheduleSummary, type TransactionDetail } from './api.ts';
 
 // Every kind of movement a person records by hand, shared by the commands and the
 // interactive forms: they only differ in where the values come from (flags or a
@@ -309,6 +310,46 @@ export function fixedCharge(m: {
       ...(m.sharedWith ? { sharedWithPartyId: m.sharedWith.partyId, shareNumerator: m.sharedWith.numerator, shareDenominator: m.sharedWith.denominator } : {}),
     },
   };
+}
+
+// --- Cancelling an MSI purchase -------------------------------------------------------------
+
+export type CancelMode = CancelPurchaseInput['mode'];
+
+export const CANCEL_MODES: { mode: CancelMode; names: string[]; label: string }[] = [
+  { mode: 'KEEP_INSTALLMENTS', names: ['keep'], label: 'Refunded; the bank keeps charging the installments' },
+  { mode: 'SETTLE', names: ['settle'], label: 'Refunded; the bank charged the installments left at once' },
+  { mode: 'UNTRACK', names: ['untrack'], label: 'No refund; just stop tracking the installments left' },
+];
+
+/**
+ * MSI plans a cancellation can apply to: still charging, or paid off (a refund can
+ * come later). Those still charging first, the newest first.
+ */
+export const cancellablePlans = (schedules: ScheduleSummary[]) => schedules
+  .filter((s) => s.schedule_type === 'INSTALLMENT' && (s.status === 'ACTIVE' || s.status === 'COMPLETED'))
+  .toSorted((a, b) => Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || b.starts_on.localeCompare(a.starts_on));
+
+export function purchaseCancellation(m: { mode: CancelMode; date: string; refundAtoms?: bigint | undefined; settleAtoms?: bigint | undefined }): CancelPurchaseInput {
+  if (m.refundAtoms !== undefined) positive(m.refundAtoms, 'The refund');
+  if (m.settleAtoms !== undefined) positive(m.settleAtoms, 'The charge for the installments left');
+  return {
+    mode: m.mode,
+    date: m.date,
+    ...(m.refundAtoms !== undefined && m.mode !== 'UNTRACK' ? { refundAtoms: atoms(m.refundAtoms) } : {}),
+    ...(m.settleAtoms !== undefined && m.mode === 'SETTLE' ? { settleAtoms: atoms(m.settleAtoms) } : {}),
+  };
+}
+
+/** What a cancellation will record, in words, before it is sent. */
+export function cancellationPreview(plan: ScheduleSummary, request: CancelPurchaseInput): string[] {
+  const refund = request.refundAtoms ?? plan.total_amount_atoms ?? '0';
+  const left = `${plan.pending} installments left (${formatAtoms(plan.pending_atoms)})`;
+  if (plan.pending === 0 && request.mode !== 'KEEP_INSTALLMENTS') return ['Every installment is already charged: only a refund (keep) applies.'];
+  if (request.mode === 'UNTRACK') return [`No refund. The ${left} will not be charged; the plan ends.`];
+  const refundLine = `Refund of ${formatAtoms(refund)} to ${plan.account} on ${request.date}.`;
+  if (request.mode === 'KEEP_INSTALLMENTS') return [refundLine, `The ${left} go on being charged.`];
+  return [refundLine, `A charge of ${formatAtoms(request.settleAtoms ?? plan.pending_atoms)} for the ${left}, then the plan ends.`];
 }
 
 /**
