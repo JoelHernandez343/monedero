@@ -848,3 +848,65 @@ describe('budget', () => {
       [['2027-07', mxn(1_000)], ['2027-08', mxn(2_000)]]);
   });
 });
+
+describe('simulations', () => {
+  const projectionWith = async (scenarios?: string) => responses.projection.parse((await request('GET',
+    `/reports/projection?asOf=2027-09-01&until=2027-12-31${scenarios ? `&scenarios=${scenarios}` : ''}`)).body);
+  const motorcycle = async () => (await request('GET', '/scenarios')).body.find((s: { name: string }) => s.name === 'Motorcycle');
+
+  test('keep simulated plans out of what is real: listings, charges, payments, and refunds', async () => {
+    const created = await request('POST', '/scenarios', { name: 'Motorcycle' });
+    assert.equal(created.status, 201);
+    assert.equal((await request('POST', '/scenarios', { name: 'Motorcycle' })).body.scenarioId, created.body.scenarioId);
+    const plan = await request('POST', '/schedules', {
+      type: 'INSTALLMENT', idempotencyKey: 'e2e:sim-motorcycle', accountId: CARD_ACCOUNT, concept: 'Motorcycle', status: 'ACTIVE',
+      startsOn: '2027-09-10', installment: { totalAtoms: mxn(2_400), installmentCount: 3 }, scenarioId: created.body.scenarioId,
+    });
+    assert.equal(plan.status, 201);
+
+    assert.ok(!(await request('GET', '/schedules')).body.some((s: { concept: string }) => s.concept === 'Motorcycle'));
+    assert.ok(!(await request('GET', '/occurrences')).body.some((o: { concept: string }) => o.concept === 'Motorcycle'));
+    const charged = await request('POST', '/schedules/charge-due', { until: '2027-12-31' });
+    assert.ok(!charged.body.charged.some((c: { concept: string }) => c.concept === 'Motorcycle'));
+    assert.equal((await request('POST', `/schedules/${plan.body.scheduleId}/cancel-purchase`, { mode: 'KEEP_INSTALLMENTS', date: '2027-09-20' })).status, 422);
+    const scenario = responses.scenario.parse(await motorcycle());
+    assert.deepEqual(scenario.plans.map((p) => [p.concept, p.amount_atoms, p.installment_count]), [['Motorcycle', mxn(2_400), 3]]);
+
+    const first = (await projectionWith()).items.find((i) => i.concept === 'Motorcycle');
+    const paid = await post({
+      type: 'PURCHASE', effectiveDate: '2027-09-10', description: 'Motorcycle (1/3)', idempotencyKey: 'e2e:sim-paid',
+      fulfillsOccurrenceId: first?.occurrence_id,
+      entries: [{ ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(800) }, { ledgerAccountId: ACCOUNT.card, amountAtoms: mxn(-800) }],
+    });
+    assert.equal(paid.status, 409);
+  });
+
+  test('add the active scenarios to the projection, marked, and leave them out on request', async () => {
+    const withIt = await projectionWith();
+    const simulated = withIt.items.filter((i) => i.scenario === 'Motorcycle');
+    assert.deepEqual(simulated.map((i) => i.atoms), [mxn(800), mxn(800), mxn(800)]);
+    assert.equal(withIt.cycles.reduce((sum, c) => sum + BigInt(c.simulated_atoms), 0n), BigInt(mxn(2_400)));
+
+    const without = await projectionWith('none');
+    assert.ok(!without.items.some((i) => i.scenario !== null));
+    const total = (p: typeof withIt) => p.budgets.reduce((sum, b) => sum + BigInt(b.total_atoms), 0n);
+    assert.equal(total(withIt) - total(without), BigInt(mxn(2_400))); // in the months' totals, not in discretionary spending
+    assert.deepEqual(withIt.budgets.map((b) => b.remaining_atoms), without.budgets.map((b) => b.remaining_atoms));
+
+    const id = (await motorcycle()).id;
+    assert.equal((await request('POST', `/scenarios/${id}/archive`, {})).body.status, 'ARCHIVED');
+    assert.ok(!(await projectionWith()).items.some((i) => i.scenario !== null));
+    assert.ok((await projectionWith(id)).items.some((i) => i.scenario === 'Motorcycle'));
+    assert.equal((await request('POST', `/scenarios/${id}/activate`, {})).body.status, 'ACTIVE');
+  });
+
+  test('make a scenario real when it happens: its plans are charged from then on', async () => {
+    const id = (await motorcycle()).id;
+    const accepted = await request('POST', `/scenarios/${id}/accept`, {});
+    assert.deepEqual([accepted.body.status, accepted.body.plans], ['ARCHIVED', 1]);
+    assert.ok((await request('GET', '/schedules')).body.some((s: { concept: string }) => s.concept === 'Motorcycle'));
+    const charged = await request('POST', '/schedules/charge-due', { until: '2027-09-30' });
+    assert.ok(charged.body.charged.some((c: { concept: string }) => c.concept === 'Motorcycle'));
+    assert.deepEqual((await motorcycle()).plans, []);
+  });
+});

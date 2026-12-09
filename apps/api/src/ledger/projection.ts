@@ -3,6 +3,7 @@ import type { Database } from '../db/client.ts';
 import { addDays, dayOfMonth } from '../dates.ts';
 import { budgetRules, monthlySpending, monthOf, monthsBetween, ruleFor } from './budget.ts';
 import { type CycleTerms, newCycleDates } from './card-cycles.ts';
+import { scenariosToProject } from './scenarios.ts';
 import { activeRules, occurrenceQuery, recurringDates } from './schedules.ts';
 
 // What is coming, computed when asked and never stored: MSI installments and
@@ -22,6 +23,8 @@ export interface ProjectedItem {
   accountId: string;
   account: string;
   onCard: boolean;
+  /** The scenario of a simulated movement; null when it is real. */
+  scenario: string | null;
 }
 
 export interface ProjectedCycle {
@@ -72,8 +75,16 @@ function cycleBook(known: ProjectedCycle[], cards: Map<string, { name: string; t
   return { place, all, cardIds, closingDayOf };
 }
 
-export async function projection(db: Database, workspaceId: string, asOf: string, requestedUntil?: string) {
-  const [stored, rules, cards, cycles, available, salaryDates, budgets] = await Promise.all([
+/**
+ * What is coming from `asOf`. `scenarios` says which simulations to add: "active"
+ * (every active scenario), "none", or scenario ids separated by commas.
+ */
+export async function projection(db: Database, workspaceId: string, asOf: string, requestedUntil?: string, scenarios = 'active') {
+  const simulations = await scenariosToProject(db, workspaceId, scenarios);
+  // Real plans, and the simulated ones of the scenarios asked for.
+  const included = (scenarioId: string | null) => scenarioId === null || simulations.has(scenarioId);
+  const scenarioName = (scenarioId: string | null) => (scenarioId === null ? null : simulations.get(scenarioId) ?? null);
+  const [allStored, allRules, cards, cycles, available, salaryDates, budgets] = await Promise.all([
     occurrenceQuery(db, workspaceId).where('o.state', '=', 'SCHEDULED').where('s.status', '=', 'ACTIVE').execute(),
     activeRules(db, workspaceId),
     db.selectFrom('financial_account')
@@ -94,6 +105,9 @@ export async function projection(db: Database, workspaceId: string, asOf: string
     salaryDeposits(db, workspaceId),
     budgetRules(db, workspaceId),
   ]);
+
+  const stored = allStored.filter((o) => included(o.scenario_id));
+  const rules = allRules.filter((rule) => included(rule.scenario_id));
 
   const book = cycleBook(
     cycles.map((c) => ({
@@ -116,10 +130,12 @@ export async function projection(db: Database, workspaceId: string, asOf: string
   const fromStored: ProjectedItem[] = stored.map((o) => ({
     occurrenceId: o.id, scheduleId: o.schedule_id, concept: o.concept, kind: kindOf(o.schedule_type, o.direction), date: o.due_on,
     atoms: o.expected_amount_atoms, accountId: o.account_id, account: o.account, onCard: o.account_type === 'CREDIT_CARD',
+    scenario: scenarioName(o.scenario_id),
   }));
   const fromRules: ProjectedItem[] = rules.flatMap((rule) => recurringDates(rule, rule.last?.due_on, until).map((date) => ({
     occurrenceId: null, scheduleId: rule.id, concept: rule.concept, kind: kindOf('RECURRING', rule.direction), date,
     atoms: rule.expected_amount_atoms, accountId: rule.account_id, account: rule.account, onCard: rule.account_type === 'CREDIT_CARD',
+    scenario: scenarioName(rule.scenario_id),
   })));
 
   const received = (date: string) => salaryDates.some((deposit) => daysBetween(deposit, date) <= RECEIVED_WITHIN_DAYS);
@@ -157,7 +173,8 @@ export async function projection(db: Database, workspaceId: string, asOf: string
       const own = placed.filter((item) => item.accountId === cycle.accountId && item.closesOn === cycle.closes_on);
       const installments = sum(own.filter((item) => item.kind === 'INSTALLMENT').map((item) => item.atoms));
       const fixed = sum(own.filter((item) => item.kind === 'FIXED').map((item) => item.atoms));
-      return { ...cycle, installments, fixed, total: cycle.recorded + installments + fixed };
+      const simulated = sum(own.filter((item) => item.scenario !== null).map((item) => item.atoms));
+      return { ...cycle, installments, fixed, simulated, total: cycle.recorded + installments + fixed };
     })
     .filter((cycle) => cycle.total !== 0n && cycle.closes_on <= until)
     .toSorted((a, b) => a.due_on.localeCompare(b.due_on) || a.card.localeCompare(b.card));
@@ -240,6 +257,7 @@ interface FortnightInput {
   statements: (ProjectedCycle & { total: bigint })[];
   budget: ProjectedBudget[];
 }
+
 
 /**
  * The current fortnight (from the last salary received) and one per expected

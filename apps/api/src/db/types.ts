@@ -167,6 +167,7 @@ export interface Schedule {
   ends_on: string | null;
   id: string;
   idempotency_key: string;
+  scenario_id: string | null;
   schedule_type: string;
   source_transaction_id: string | null;
   starts_on: string;

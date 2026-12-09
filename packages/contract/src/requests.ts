@@ -151,6 +151,8 @@ export const createSchedule = z.object({
    * card cycle; a recurring rule's occurrences as time passes (see /schedules/sync).
    */
   occurrences: z.array(occurrence).max(MAX_ROWS).default([]),
+  /** A simulated plan, in this scenario: projected while the scenario is active, never charged. */
+  scenarioId: id.optional(),
 })
   .refine((s) => s.endsOn === undefined || s.endsOn >= s.startsOn, { message: 'endsOn must not be before startsOn', path: ['endsOn'] })
   .refine((s) => !s.installment || s.installment.totalAtoms >= BigInt(s.installment.installmentCount) * 100n,
@@ -209,7 +211,18 @@ export const spendingQuery = z.object({ month });
  * What is coming from `asOf` on: up to `until`, or by default until the statement
  * of the last MSI installment is due.
  */
-export const projectionQuery = z.object({ asOf: isoDate, until: isoDate.optional() });
+export const projectionQuery = z.object({
+  asOf: isoDate,
+  until: isoDate.optional(),
+  /**
+   * Which simulations to add: "active" (default) for every active scenario,
+   * "none" for what is real only, or scenario ids separated by commas.
+   */
+  scenarios: z.union([z.enum(['active', 'none']), z.string().regex(/^[0-9a-f-]{36}(,[0-9a-f-]{36})*$/, 'Scenario ids separated by commas')]).default('active'),
+});
+
+/** A simulation that groups hypothetical plans. Creating it again by name returns it. */
+export const createScenario = z.object({ name: z.string().min(1) });
 export const debtReportQuery = z.object({ from: isoDate.optional(), to: isoDate.optional() });
 
 /**
@@ -229,6 +242,7 @@ export type CreateCardInput = z.input<typeof createCard>;
 export type CreateCycleInput = z.input<typeof createCycle>;
 export type ConfirmOccurrenceInput = z.input<typeof confirmOccurrence>;
 export type SetBudgetInput = z.input<typeof setBudget>;
+export type CreateScenarioInput = z.input<typeof createScenario>;
 export type ConfirmOccurrence = z.output<typeof confirmOccurrence>;
 export type CancelPurchaseInput = z.input<typeof cancelPurchase>;
 export type CancelPurchase = z.output<typeof cancelPurchase>;

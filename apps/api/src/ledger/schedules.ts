@@ -78,7 +78,7 @@ export async function activeRules(db: Database, workspaceId: string) {
     .innerJoin('recurring_rule as r', 'r.schedule_id', 's.id')
     .innerJoin('financial_account as f', 'f.id', 's.account_id')
     .select([
-      's.id', 's.concept', 's.starts_on', 's.ends_on', 's.account_id', 'f.stable_name as account', 'f.account_type',
+      's.id', 's.concept', 's.starts_on', 's.ends_on', 's.account_id', 's.scenario_id', 'f.stable_name as account', 'f.account_type',
       'r.direction', 'r.cadence', 'r.expected_day', 'r.expected_amount_atoms',
     ])
     .where('s.workspace_id', '=', workspaceId)
@@ -98,7 +98,8 @@ export async function activeRules(db: Database, workspaceId: string) {
 
 /** Creates the missing occurrences of active recurring rules up to `until`; returns how many. */
 export async function syncRecurring(db: Database, workspaceId: string, until: string): Promise<number> {
-  const rules = await activeRules(db, workspaceId);
+  // Simulated rules are projected in memory, never stored.
+  const rules = (await activeRules(db, workspaceId)).filter((rule) => rule.scenario_id === null);
   const created = await Promise.all(rules.map(async (rule) => {
     const dates = recurringDates(rule, rule.last?.due_on, until);
     if (dates.length === 0) return 0;
@@ -129,7 +130,7 @@ export function occurrenceQuery(db: Database, workspaceId: string) {
     .leftJoin('installment_plan as i', 'i.schedule_id', 's.id')
     .select([
       'o.id', 'o.schedule_id', 'o.sequence_no', 'o.due_on', 'o.expected_amount_atoms', 'o.state', 'o.fulfilled_transaction_id', 'o.attempt',
-      's.schedule_type', 's.concept', 's.status as schedule_status', 'f.stable_name as account', 'f.id as account_id', 'f.account_type',
+      's.schedule_type', 's.concept', 's.status as schedule_status', 's.scenario_id', 'f.stable_name as account', 'f.id as account_id', 'f.account_type',
       'r.direction', 'r.auto_pay', 'r.shared_with_party_id', 'r.share_numerator', 'r.share_denominator', 'i.installment_count',
     ])
     .where('o.workspace_id', '=', workspaceId)
@@ -232,6 +233,7 @@ export async function chargeDue(db: Database, workspaceId: string, until: string
   const due = await occurrenceQuery(db, workspaceId)
     .where('o.state', '=', 'SCHEDULED')
     .where('s.status', '=', 'ACTIVE')
+    .where('s.scenario_id', 'is', null)
     .where('o.due_on', '<=', until)
     .execute();
   const installments = due.filter((o) => o.schedule_type === 'INSTALLMENT');
@@ -260,6 +262,7 @@ export async function confirmOccurrence(db: Database, workspaceId: string, id: s
     throw new LedgerError('OCCURRENCE_NOT_SCHEDULED', `Occurrence ${id} is not scheduled`);
   }
   if (o.direction !== 'OUTFLOW') throw new LedgerError('INVALID_SCHEDULE', 'Only a fixed charge can be confirmed');
+  if (o.scenario_id) throw new LedgerError('INVALID_SCENARIO', 'A simulated charge is never confirmed: accept its scenario first');
   const request = chargeRequest(await chargeCatalog(db, workspaceId), o, {
     financialAccountId: input.accountId ?? o.account_id,
     date: input.date ?? o.due_on,
@@ -292,11 +295,14 @@ export async function cancelPurchase(db: Database, workspaceId: string, id: stri
   const plan = await db
     .selectFrom('schedule as s')
     .innerJoin('installment_plan as i', 'i.schedule_id', 's.id')
-    .select(['s.id', 's.concept', 's.status', 's.account_id', 'i.total_amount_atoms', 'i.cancellation_transaction_id'])
+    .select(['s.id', 's.concept', 's.status', 's.account_id', 's.scenario_id', 'i.total_amount_atoms', 'i.cancellation_transaction_id'])
     .where('s.workspace_id', '=', workspaceId)
     .where('s.id', '=', id)
     .executeTakeFirst();
   if (!plan) throw new LedgerError('UNKNOWN_SCHEDULE', `Unknown MSI plan ${id}`);
+  if (plan.scenario_id && input.mode !== 'UNTRACK') {
+    throw new LedgerError('INVALID_SCENARIO', `${plan.concept} is simulated: nothing was bought, so nothing is refunded`);
+  }
 
   if (input.mode === 'UNTRACK') {
     const cancelled = await cancelSchedule(db, workspaceId, id);

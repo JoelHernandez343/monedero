@@ -5,6 +5,7 @@ import { type Body, money, validator } from '../http.ts';
 import { retryOnConflict } from '../db/writes.ts';
 import { uuidv7 } from '../ids.ts';
 import { LedgerError } from '../ledger/post-transaction.ts';
+import { acceptScenario, checkScenarioOpen, createScenario, listScenarios, setScenarioStatus } from '../ledger/scenarios.ts';
 import { cancelPurchase, cancelSchedule, chargeDue, confirmOccurrence, installmentOccurrences, occurrenceBody, occurrenceQuery, syncRecurring } from '../ledger/schedules.ts';
 
 function validate(input: CreateSchedule): void {
@@ -34,6 +35,7 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
       ? { ...sent, occurrences: installmentOccurrences(sent.startsOn, sent.installment.totalAtoms, sent.installment.installmentCount, await closingDayOf(db, workspaceId, sent.accountId)) }
       : sent;
     validate(input);
+    if (input.scenarioId) await checkScenarioOpen(db, workspaceId, input.scenarioId);
 
     const existing = await db
       .selectFrom('schedule')
@@ -58,6 +60,7 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
         account_id: input.accountId,
         currency: 'MXN',
         idempotency_key: input.idempotencyKey,
+        scenario_id: input.scenarioId ?? null,
       }).execute();
 
       if (input.installment) {
@@ -113,6 +116,7 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
         'i.total_amount_atoms', 'i.installment_count', 'r.direction', 'r.expected_amount_atoms', 'r.cadence',
       ])
       .where('s.workspace_id', '=', workspaceId)
+      .where('s.scenario_id', 'is', null) // simulations are listed with their scenario
       .orderBy('s.starts_on')
       .execute();
     const occurrences = await db
@@ -176,9 +180,35 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
     return c.json(result satisfies Body<typeof responses.transactionPosted>, result.created ? 201 : 200);
   }));
 
+  // Simulations: scenarios of hypothetical plans the projection adds while active.
+  app.post('/scenarios', validator('json', requests.createScenario), async (c) => retryOnConflict(async () => {
+    const result = await createScenario(db, workspaceId, c.req.valid('json').name);
+    return c.json(result satisfies Body<typeof responses.scenarioCreated>, result.created ? 201 : 200);
+  }));
+
+  app.get('/scenarios', async (c) => {
+    const scenarios = await listScenarios(db, workspaceId);
+    return c.json(scenarios.map((scenario) => ({
+      ...scenario, plans: scenario.plans.map((plan) => ({ ...plan, amount_atoms: money(plan.amount_atoms) })),
+    })) satisfies Body<typeof responses.scenario>[]);
+  });
+
+  // It happened: its plans become real and are charged from now on.
+  app.post('/scenarios/:id/accept', validator('param', requests.idParam), async (c) => retryOnConflict(async () => {
+    return c.json((await acceptScenario(db, workspaceId, c.req.valid('param').id)) satisfies Body<typeof responses.scenarioUpdated>);
+  }));
+
+  app.post('/scenarios/:id/archive', validator('param', requests.idParam), async (c) => retryOnConflict(async () => {
+    return c.json((await setScenarioStatus(db, workspaceId, c.req.valid('param').id, 'ARCHIVED')) satisfies Body<typeof responses.scenarioUpdated>);
+  }));
+
+  app.post('/scenarios/:id/activate', validator('param', requests.idParam), async (c) => retryOnConflict(async () => {
+    return c.json((await setScenarioStatus(db, workspaceId, c.req.valid('param').id, 'ACTIVE')) satisfies Body<typeof responses.scenarioUpdated>);
+  }));
+
   app.get('/occurrences', validator('query', requests.occurrencesQuery), async (c) => {
     const { state, from, to } = c.req.valid('query');
-    let query = occurrenceQuery(db, workspaceId);
+    let query = occurrenceQuery(db, workspaceId).where('s.scenario_id', 'is', null);
     if (state) query = query.where('o.state', '=', state);
     if (from) query = query.where('o.due_on', '>=', from);
     if (to) query = query.where('o.due_on', '<=', to);

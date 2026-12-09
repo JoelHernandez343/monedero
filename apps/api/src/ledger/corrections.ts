@@ -179,6 +179,9 @@ export async function editTransaction(db: Database, workspaceId: string, id: str
     if (paysSomething) throw new LedgerError('INVALID_EDIT', 'This transaction already pays a scheduled occurrence');
     if (header.reversal_of_id) throw new LedgerError('INVALID_EDIT', 'A reversal pays nothing');
     if (await findReversal(db, workspaceId, id)) throw new LedgerError('INVALID_EDIT', 'A reversed transaction pays nothing');
+    const simulated = await db.selectFrom('schedule_occurrence as o').innerJoin('schedule as s', 's.id', 'o.schedule_id')
+      .select('s.scenario_id').where('o.workspace_id', '=', workspaceId).where('o.id', '=', input.fulfillsOccurrenceId).executeTakeFirst();
+    if (simulated?.scenario_id) throw new LedgerError('INVALID_EDIT', 'A simulated charge is paid by nothing: accept its scenario first');
   }
   await db.transaction().execute(async (trx) => {
     await trx.updateTable('financial_transaction')

@@ -241,11 +241,13 @@ async function checkCycles(db: Database, workspaceId: string, input: PostTransac
 /** The occurrence must be pending, or paid by the transaction a correction replaces. */
 async function checkOccurrence(db: Database, workspaceId: string, occurrenceId: string, replacing: string | undefined) {
   const occurrence = await db
-    .selectFrom('schedule_occurrence')
-    .select(['state', 'fulfilled_transaction_id'])
-    .where('workspace_id', '=', workspaceId)
-    .where('id', '=', occurrenceId)
+    .selectFrom('schedule_occurrence as o')
+    .innerJoin('schedule as s', 's.id', 'o.schedule_id')
+    .select(['o.state', 'o.fulfilled_transaction_id', 's.scenario_id'])
+    .where('o.workspace_id', '=', workspaceId)
+    .where('o.id', '=', occurrenceId)
     .executeTakeFirst();
+  if (occurrence?.scenario_id) throw new LedgerError('OCCURRENCE_NOT_SCHEDULED', `Occurrence ${occurrenceId} is simulated`);
   const pending = occurrence?.state === 'SCHEDULED'
     || (replacing !== undefined && occurrence?.fulfilled_transaction_id === replacing);
   if (!pending) throw new LedgerError('OCCURRENCE_NOT_SCHEDULED', `Occurrence ${occurrenceId} is not scheduled`);

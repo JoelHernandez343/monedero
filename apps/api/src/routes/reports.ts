@@ -152,6 +152,7 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
     const due = await occurrenceQuery(db, workspaceId)
       .where('o.state', '=', 'SCHEDULED')
       .where('s.status', '=', 'ACTIVE')
+      .where('s.scenario_id', 'is', null)
       .where('o.due_on', '<=', asOf)
       .execute();
     return c.json({
@@ -188,8 +189,8 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
 
   // What is coming: statements to pay, projected movements, and fortnights.
   app.get('/reports/projection', validator('query', requests.projectionQuery), async (c) => {
-    const { asOf, until } = c.req.valid('query');
-    const result = await projection(db, workspaceId, asOf, until);
+    const { asOf, until, scenarios } = c.req.valid('query');
+    const result = await projection(db, workspaceId, asOf, until, scenarios);
     return c.json({
       as_of: result.asOf,
       until: result.until,
@@ -197,11 +198,11 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
         cycle_id: cycle.cycleId, card: cycle.card, account_id: cycle.accountId,
         starts_on: cycle.starts_on, closes_on: cycle.closes_on, due_on: cycle.due_on,
         recorded_atoms: money(cycle.recorded), installments_atoms: money(cycle.installments),
-        fixed_atoms: money(cycle.fixed), total_atoms: money(cycle.total),
+        fixed_atoms: money(cycle.fixed), total_atoms: money(cycle.total), simulated_atoms: money(cycle.simulated),
       })),
       items: result.items.map((item) => ({
         occurrence_id: item.occurrenceId, schedule_id: item.scheduleId, concept: item.concept, kind: item.kind,
-        date: item.date, atoms: money(item.atoms), account: item.account, closes_on: item.closesOn,
+        date: item.date, atoms: money(item.atoms), account: item.account, closes_on: item.closesOn, scenario: item.scenario,
       })),
       fortnights: result.fortnights.map((f) => ({
         starts_on: f.startsOn, ends_on: f.endsOn, projected: f.projected,

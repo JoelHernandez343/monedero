@@ -176,13 +176,17 @@ create table ledger_account (
   foreign key (workspace_id, party_id) references party (workspace_id, id)
 );
 
+-- A simulation: hypothetical plans ("Motorcycle": MSI of 60k in 24) that the
+-- projection adds while it is ACTIVE, and never charges. Accepting it makes its
+-- plans real; archiving it keeps them out of the projection.
 create table scenario (
   id uuid primary key,
   workspace_id uuid not null references workspace (id),
   name text not null,
   baseline_as_of timestamptz not null,
   status text not null check (status in ('DRAFT', 'ACTIVE', 'ARCHIVED')),
-  unique (workspace_id, id)
+  unique (workspace_id, id),
+  unique (workspace_id, name)
 );
 
 create table financial_transaction (
@@ -291,10 +295,13 @@ create table schedule (
   currency char(3) not null,
   -- Makes creation retry-safe, like financial_transaction.idempotency_key.
   idempotency_key text not null,
+  -- A simulated plan: projected while its scenario is active, never charged.
+  scenario_id uuid,
   created_at timestamptz not null default current_timestamp,
   unique (workspace_id, id),
   unique (workspace_id, idempotency_key),
   check (ends_on is null or ends_on >= starts_on),
+  foreign key (workspace_id, scenario_id) references scenario (workspace_id, id),
   foreign key (workspace_id, source_transaction_id)
     references financial_transaction (workspace_id, id),
   foreign key (workspace_id, account_id)

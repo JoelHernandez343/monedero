@@ -236,6 +236,26 @@ export const debtReportRow = z.object({
   pending: atomsText,
 });
 
+/** A simulation and its plans. */
+export const scenario = z.object({
+  id,
+  name: z.string(),
+  status: z.string(),
+  plans: z.array(z.object({
+    schedule_id: id,
+    concept: z.string(),
+    schedule_type: z.string(),
+    account: z.string(),
+    starts_on: isoDate,
+    /** An MSI plan's total, or a recurring plan's amount each time. */
+    amount_atoms: atomsText,
+    installment_count: nullable(z.number().int()),
+  })),
+});
+export const scenarioCreated = z.object({ scenarioId: id, created: z.boolean() });
+/** What accepting or archiving a scenario changed. */
+export const scenarioUpdated = z.object({ scenarioId: id, status: z.string(), plans: z.number().int() });
+
 export const budget = z.object({ id, starts_on: month, discretionary_atoms: atomsText, alert_atoms: atomsText });
 export const budgetSet = z.object({ budgetId: id, created: z.boolean() });
 
@@ -278,6 +298,8 @@ export const projection = z.object({
     fixed_atoms: atomsText,
     /** What the statement will ask for: recorded plus projected. */
     total_atoms: atomsText,
+    /** The part of the total that comes from simulations. */
+    simulated_atoms: atomsText,
   })),
   /** Each projected movement: an installment or fixed charge still to come, or expected income. */
   items: z.array(z.object({
@@ -290,6 +312,8 @@ export const projection = z.object({
     account: z.string(),
     /** The statement it lands on, for a card. */
     closes_on: nullable(isoDate),
+    /** The scenario of a simulated movement; null when it is real. */
+    scenario: nullable(z.string()),
   })),
   /**
    * Fortnights from the current one: each starts with a salary (received or
@@ -328,6 +352,7 @@ export type ChargeDueResult = z.infer<typeof chargeDueResult>;
 export type Projection = z.infer<typeof projection>;
 export type BudgetMonth = z.infer<typeof budgetMonth>;
 export type Budget = z.infer<typeof budget>;
+export type Scenario = z.infer<typeof scenario>;
 export type PendingReport = z.infer<typeof pendingReport>;
 export type TransactionSummary = z.infer<typeof transactionSummary>;
 export type TransactionDetail = z.infer<typeof transactionDetail>;
