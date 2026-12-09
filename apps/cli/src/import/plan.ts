@@ -17,7 +17,8 @@ export interface PlanLine {
 
 export interface PlanTransaction {
   key: string;
-  type: 'OPENING_BALANCE' | 'PURCHASE' | 'INCOME' | 'CASH_EXPENSE' | 'ENVELOPE_TRANSFER' | 'CARD_PAYMENT' | 'CORRECTION';
+  type: 'OPENING_BALANCE' | 'PURCHASE' | 'INCOME' | 'CASH_EXPENSE' | 'ENVELOPE_TRANSFER' | 'CARD_PAYMENT' | 'CORRECTION'
+    | 'OBLIGATION_RECOGNITION' | 'SETTLEMENT' | 'REIMBURSEMENT';
   effectiveDate: string;
   description: string;
   lines: PlanLine[];
@@ -37,13 +38,19 @@ export interface PlanOccurrence {
 export interface PlanSchedule {
   key: string;
   type: 'INSTALLMENT' | 'RECURRING';
+  /** The card it charges, or a cash account by ledger code (e.g. for what is owed to someone). */
   card: string;
+  cashAccount?: string;
   concept: string;
   status: 'ACTIVE' | 'COMPLETED' | 'CANCELLED';
   startsOn: string;
   endsOn?: string;
   installment?: { totalAtoms: bigint; installmentCount: number };
-  recurring?: { expectedAtoms: bigint; expectedDay?: number; autoPay: boolean; sharedWithParty?: string; shareNumerator?: number; shareDenominator?: number };
+  recurring?: {
+    expectedAtoms: bigint; expectedDay?: number; autoPay: boolean; sharedWithParty?: string; shareNumerator?: number; shareDenominator?: number;
+    /** Owed to this party each time instead of charged (see recurring_rule.payee_party_id). */
+    payeeParty?: string;
+  };
   occurrences: PlanOccurrence[];
 }
 
@@ -62,7 +69,7 @@ export interface ImportPlan {
 
 // Prefix of every idempotency key: the workbook format, not the file name, so
 // renaming the file never duplicates an import.
-const SOURCE = 'workbook:balance';
+export const SOURCE = 'workbook:balance';
 
 const DEBT_COLUMNS: Record<Exclude<DebtInputColumn, 'F' | 'H' | 'M'>, { label: string; category: string }> = {
   C: { label: 'General spending', category: 'GENERAL' },
@@ -71,7 +78,7 @@ const DEBT_COLUMNS: Record<Exclude<DebtInputColumn, 'F' | 'H' | 'M'>, { label: s
   G: { label: 'Fixed charge', category: 'FIXED' },
 };
 
-const ACCOUNT = {
+export const ACCOUNT = {
   expense: { code: 'expense:general' },
   salary: { code: 'income:salary' },
   otherIncome: { code: 'income:other' },

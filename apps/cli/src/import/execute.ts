@@ -31,9 +31,10 @@ export function missingReferences(
   const lines = plan.transactions.flatMap((tx) => tx.lines);
   const codes = new Set(lines.flatMap((line) => ('code' in line.account ? [line.account.code] : [])));
   const categories = new Set(lines.flatMap((line) => (line.category ? [line.category] : [])));
-  const parties = new Set(plan.schedules.flatMap((s) => (s.recurring?.sharedWithParty ? [s.recurring.sharedWithParty] : [])));
+  const parties = new Set(plan.schedules.flatMap((s) => [s.recurring?.sharedWithParty, s.recurring?.payeeParty].flatMap((name) => (name ? [name] : []))));
+  const scheduleCodes = plan.schedules.flatMap((s) => (s.cashAccount ? [s.cashAccount] : []));
   return [
-    ...[...codes].filter((code) => !catalog.accountCodes.has(code)).map((code) => `ledger account ${code}`),
+    ...[...new Set([...codes, ...scheduleCodes])].filter((code) => !catalog.accountCodes.has(code)).map((code) => `ledger account ${code}`),
     ...[...categories].filter((code) => !catalog.categoryCodes.has(code)).map((code) => `category ${code}`),
     ...[...parties].filter((name) => !catalog.parties.has(name)).map((name) => `party ${name}`),
   ];
@@ -76,6 +77,7 @@ function scheduleRequest(schedule: PlanSchedule, accountId: string, partyId: (na
         ...(recurring.sharedWithParty ? { sharedWithPartyId: partyId(recurring.sharedWithParty) } : {}),
         ...(recurring.shareNumerator ? { shareNumerator: recurring.shareNumerator } : {}),
         ...(recurring.shareDenominator ? { shareDenominator: recurring.shareDenominator } : {}),
+        ...(recurring.payeeParty ? { payeePartyId: partyId(recurring.payeeParty) } : {}),
       },
     } : {}),
     occurrences: schedule.occurrences.map((o) => ({ sequenceNo: o.sequenceNo, dueOn: o.dueOn, expectedAtoms: String(o.expectedAtoms), state: o.state })),
@@ -93,6 +95,7 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
 
   const [ledgerAccounts, categories, parties] = await Promise.all([api.ledgerAccounts(), api.categories(), api.parties()]);
   const codeToId = new Map(ledgerAccounts.map((a) => [a.code, a.id]));
+  const codeToFinancialAccount = new Map(ledgerAccounts.flatMap((a) => (a.financial_account_id ? [[a.code, a.financial_account_id] as const] : [])));
   const categoryToId = new Map(categories.map((c) => [c.code, c.id]));
   const partyToId = new Map(parties.map((p) => [p.display_name, p.id]));
 
@@ -138,7 +141,10 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
   const occurrences = new Map<string, string>(); // `${scheduleKey}|${sequenceNo}` → occurrence id
   done = 0;
   await inParallel(plan.schedules, async (schedule) => {
-    const response = await api.createSchedule(scheduleRequest(schedule, lookup(cards, schedule.card, 'card').financialAccountId,
+    const accountId = schedule.cashAccount
+      ? lookup(codeToFinancialAccount, schedule.cashAccount, 'cash account')
+      : lookup(cards, schedule.card, 'card').financialAccountId;
+    const response = await api.createSchedule(scheduleRequest(schedule, accountId,
       (name) => lookup(partyToId, name, 'party')));
     for (const occurrence of response.occurrences) occurrences.set(`${schedule.key}|${occurrence.sequenceNo}`, occurrence.id);
     count('schedules', response.created);

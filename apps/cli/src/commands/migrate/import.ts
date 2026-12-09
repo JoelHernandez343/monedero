@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { executePlan, type ImportProgress, type ImportResult } from '../../import/execute.ts';
 import { workbookConfig } from '../../import/config.ts';
 import { planBalanceImport, type ImportPlan } from '../../import/plan.ts';
+import { type ParentsReport, planParentsImport } from '../../import/parents-plan.ts';
+import { readParentsWorkbook } from '../../workbook/parents-workbook.ts';
 import { formatAtoms } from '../../money.ts';
 import { readBalanceWorkbook } from '../../workbook/balance-workbook.ts';
 
@@ -21,8 +23,14 @@ export function balanceWorkbookPath(dir: string): string {
   return path;
 }
 
-export async function loadPlan(dir: string, until: string): Promise<ImportPlan> {
-  return planBalanceImport(await readBalanceWorkbook(balanceWorkbookPath(dir)), until);
+/** The import plan of a folder: the balance workbook, and the parents workbook when it is configured and there. */
+export async function loadPlan(dir: string, until: string): Promise<{ plan: ImportPlan; parents: ParentsReport | undefined }> {
+  const plan = planBalanceImport(await readBalanceWorkbook(balanceWorkbookPath(dir)), until);
+  const { parents, accounts } = workbookConfig();
+  const parentsPath = parents ? findWorkbook(dir, parents.file) : undefined;
+  if (!parents || !parentsPath) return { plan, parents: undefined };
+  const result = planParentsImport(await readParentsWorkbook(parentsPath), plan, until, parents, accounts.receivable, accounts.available);
+  return { plan: result.plan, parents: result.report };
 }
 
 /** What an import found in the workbook and, unless it was a dry run, what it created. */
@@ -45,6 +53,8 @@ export interface ImportReport {
   };
   /** Other workbooks in the folder that a later importer will read. */
   pendingWorkbooks: string[];
+  /** What the parents workbook added, when it was imported. */
+  parents?: ParentsReport;
   result?: ImportResult;
 }
 
@@ -73,7 +83,7 @@ export async function importWorkbook(
   options: { dryRun: boolean; until: string },
   onProgress: (progress: ImportProgress) => void = () => {},
 ): Promise<ImportReport> {
-  const plan = await loadPlan(dir, options.until);
+  const { plan, parents } = await loadPlan(dir, options.until);
   const { files } = workbookConfig();
   const report: ImportReport = {
     workbook: files.balance,
@@ -81,8 +91,23 @@ export async function importWorkbook(
     dryRun: options.dryRun,
     plan: planSummary(plan),
     pendingWorkbooks: files.pending.filter((name) => findWorkbook(dir, name)),
+    ...(parents ? { parents } : {}),
   };
   return options.dryRun ? report : { ...report, result: await executePlan(plan, onProgress) };
+}
+
+function parentsLines(p: ParentsReport): string[] {
+  return [
+    '',
+    `  Parents workbook: ${p.sheets} sheets`,
+    `    Purchases already on their account, recognized   ${String(p.recognized).padStart(5)}`,
+    `    New: what they owe you                           ${String(p.recorded.theyOwe).padStart(5)}`,
+    `    New: what you owe them                           ${String(p.recorded.youOwe).padStart(5)}`,
+    `    Payments found in balance!E                      ${String(p.settlements).padStart(5)}`,
+    `    Carry rows skipped (the balance carries them)    ${String(p.carriesSkipped).padStart(5)}`,
+    ...(p.correctionAtoms !== null ? [`    Correction to be even: ${formatAtoms(p.correctionAtoms)}`] : []),
+    ...(p.unlisted.length > 0 ? [`    On their account but on no sheet: ${p.unlisted.length} (${formatAtoms(p.unlisted.reduce((sum, u) => sum + u.atoms, 0n))}), see migrate compare`] : []),
+  ];
 }
 
 export function renderImport(report: ImportReport): string {
@@ -100,6 +125,7 @@ export function renderImport(report: ImportReport): string {
     ...(plan.warnings.length > 0
       ? ['', `  Warnings (${plan.warnings.length}):`, ...plan.warnings.map((w) => `    ${w.address.padEnd(14)} ${w.message}`)]
       : []),
+    ...(report.parents ? parentsLines(report.parents) : []),
     ...(report.pendingWorkbooks.length > 0 ? ['', `  ${report.pendingWorkbooks.join(' and ')}: not imported yet (a later importer will read them).`] : []),
     '',
     `  Total movement: ${formatAtoms(plan.movementAtoms)}`,

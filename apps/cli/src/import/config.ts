@@ -41,6 +41,19 @@ export interface WorkbookConfig {
   };
   /** Party that pays half of the fixed charges marked as shared. */
   sharedWith?: string;
+  /** The parents-balance workbook: what you and someone owe each other, fortnight by fortnight. */
+  parents?: ParentsConfig;
+}
+
+export interface ParentsConfig {
+  /** File name in an import folder, e.g. parents_balance.xlsx. */
+  file: string;
+  /** The party the workbook is about; its account is accounts.receivable. */
+  party: string;
+  /** What you owe them every fortnight from the cutoff on, e.g. an allowance on days 15 and 31. */
+  obligations: { concept: string; amountMxn: number; days: number[] }[];
+  /** A date you were even with them: a correction there brings the history to zero. */
+  evenOn?: string;
 }
 
 const EXAMPLE_FILE = 'data/workbook.example.json';
@@ -78,6 +91,20 @@ export function configProblems(value: unknown): string[] {
       ...(isString(code) ? [] : [`accounts.envelopes.${column} must be a ledger account code`]),
     ]),
     ...(config.sharedWith === undefined || isString(config.sharedWith) ? [] : ['sharedWith must be a party name']),
+    ...(config.parents === undefined ? [] : parentsProblems(config.parents)),
+  ];
+}
+
+function parentsProblems(parents: Partial<ParentsConfig>): string[] {
+  const obligations = Array.isArray(parents.obligations) ? parents.obligations : undefined;
+  return [
+    ...(isString(parents.file) ? [] : ['parents.file must be a file name']),
+    ...(isString(parents.party) ? [] : ['parents.party must be a party name']),
+    ...(obligations ? [] : ['parents.obligations must be a list']),
+    ...(obligations ?? []).flatMap((o, i) => (isString(o.concept) && typeof o.amountMxn === 'number' && o.amountMxn > 0
+      && Array.isArray(o.days) && o.days.length > 0 && o.days.every((day) => Number.isInteger(day) && day >= 1 && day <= 31)
+      ? [] : [`parents.obligations[${i}] needs concept, amountMxn, and days (1-31)`])),
+    ...(parents.evenOn === undefined || /^\d{4}-\d{2}-\d{2}$/.test(parents.evenOn) ? [] : ['parents.evenOn must be a date as YYYY-MM-DD']),
   ];
 }
 

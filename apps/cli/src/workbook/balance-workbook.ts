@@ -65,19 +65,19 @@ export interface BalanceWorkbook {
 const isoDate = (value: unknown): string | null =>
   value instanceof Date ? value.toISOString().slice(0, 10) : null;
 
-function numberOf(cell: ExcelJS.Cell): number | null {
+export function numberOf(cell: ExcelJS.Cell): number | null {
   const value = cell.formula !== undefined ? cell.result : cell.value;
   return typeof value === 'number' ? value : null;
 }
 
-function textOf(cell: ExcelJS.Cell): string {
+export function textOf(cell: ExcelJS.Cell): string {
   const value = cell.formula !== undefined ? cell.result : cell.value;
   if (value === null || value === undefined) return '';
   if (typeof value === 'object' && 'richText' in value) return value.richText.map((part) => part.text).join('');
   return String(value).trim();
 }
 
-function input(sheet: ExcelJS.Worksheet, address: string): CellInput {
+export function input(sheet: ExcelJS.Worksheet, address: string): CellInput {
   const cell = sheet.getCell(address);
   const formula = typeof cell.formula === 'string' ? cell.formula : undefined;
   return { address: `${sheet.name}!${address}`, ...(formula ? { formula } : {}), value: numberOf(cell) };

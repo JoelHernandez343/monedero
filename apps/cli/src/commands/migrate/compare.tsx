@@ -6,7 +6,7 @@ import { formatAtoms } from '../../money.ts';
 import { Table, type Column } from '../../ui/table.tsx';
 import { readBalanceWorkbook } from '../../workbook/balance-workbook.ts';
 import { numberToAtoms } from '../../workbook/formula.ts';
-import { balanceWorkbookPath } from './import.ts';
+import { balanceWorkbookPath, loadPlan } from './import.ts';
 
 /** Differences below one cent are rounding, not disagreements. */
 const TOLERANCE = 100n;
@@ -91,10 +91,43 @@ export interface ComparisonReport {
   all: boolean;
   cycles: { total: number; matching: number; unpaid: number; overpaid: number; rows: CycleComparison[] };
   fortnights: { total: number; matching: number; rows: FortnightComparison[] };
+  parents?: ParentsComparison;
+}
+
+/** The balance with the parents workbook's person, and what the workbooks never reconciled. */
+export interface ParentsComparison {
+  party: string;
+  sheets: number;
+  /** The date you were even, when configured. */
+  evenOn: string | null;
+  /** Their balance in the API on the cutoff, and what the workbooks say it should be: what came after you were even. */
+  now: { api: bigint; expected: bigint };
+  correction: bigint | null;
+  /** Sheets whose payment no balance!E adjustment matches. */
+  unpaid: { address: string; message: string }[];
+  /** Purchases on their account that no sheet lists. */
+  unlisted: { address: string; date: string; atoms: bigint }[];
+}
+
+/** What the parents workbook left unreconciled, and their balance in the API. */
+async function compareParents(dir: string, until: string): Promise<ParentsComparison | undefined> {
+  const { parents: config, accounts } = workbookConfig();
+  const { plan, parents } = await loadPlan(dir, until);
+  if (!config || !parents) return undefined;
+  const balanceOn = async (date: string) => BigInt((await api.balances(date)).find((b) => b.code === accounts.receivable)?.balance_atoms ?? '0');
+  return {
+    party: config.party,
+    sheets: parents.sheets,
+    evenOn: config.evenOn ?? null,
+    now: { api: await balanceOn(until), expected: parents.expectedAtoms },
+    correction: parents.correctionAtoms,
+    unpaid: plan.warnings.filter((w) => w.address.startsWith('parents!') && w.message.includes('paid')),
+    unlisted: parents.unlisted,
+  };
 }
 
 export async function compareWithWorkbook(dir: string, options: { until: string; all: boolean }): Promise<ComparisonReport> {
-  const { cycles, fortnights } = await compare(dir, options.until);
+  const [{ cycles, fortnights }, parents] = await Promise.all([compare(dir, options.until), compareParents(dir, options.until)]);
   const shown = <T extends { matches: boolean }>(rows: T[]) => (options.all ? rows : rows.filter((row) => !row.matches));
   return {
     until: options.until,
@@ -107,7 +140,32 @@ export async function compareWithWorkbook(dir: string, options: { until: string;
       rows: shown(cycles),
     },
     fortnights: { total: fortnights.length, matching: fortnights.filter((f) => f.matches).length, rows: shown(fortnights) },
+    ...(parents ? { parents } : {}),
   };
+}
+
+function ParentsView({ parents: p }: { parents: ParentsComparison }) {
+  const words = (atoms: bigint) => (atoms === 0n ? 'even' : atoms > 0n ? `${p.party} owes you ${formatAtoms(atoms)}` : `you owe ${p.party} ${formatAtoms(-atoms)}`);
+  const nowOk = !differs(p.now.api, p.now.expected);
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1} alignSelf="flex-start">
+        <Text bold color="cyan">{`PARENTS WORKBOOK (${p.party}, ${p.sheets} sheets)`}</Text>
+        <Text>{'Now'.padEnd(38)}<Text bold color={nowOk ? 'green' : 'red'}>{words(p.now.api)}</Text>{nowOk ? ' ✓' : `  (the workbooks say ${words(p.now.expected)})`}</Text>
+        {p.evenOn && <Text dimColor>{`  even on ${p.evenOn}; since then, what the next sheets list`}</Text>}
+        {p.correction !== null && <Text>{'Correction (never reconciled)'.padEnd(38)}<Text bold>{formatAtoms(p.correction)}</Text></Text>}
+      </Box>
+      <Table title="Payments not found in balance!E" rows={p.unpaid} empty="None 🎉" columns={[
+        { header: 'Sheet', width: 22, value: (w) => w.address.replace(/^parents!/, '') },
+        { header: 'What the sheet says', width: 80, value: (w) => w.message },
+      ]} />
+      <Table title={`On their account but on no sheet (${formatAtoms(p.unlisted.reduce((sum, u) => sum + u.atoms, 0n))})`} rows={p.unlisted} empty="None 🎉" columns={[
+        { header: 'Date', width: 10, value: (u) => u.date },
+        { header: 'Cell', width: 18, value: (u) => u.address },
+        { header: 'Amount', width: 12, align: 'right', value: (u) => formatAtoms(u.atoms) },
+      ]} />
+    </Box>
+  );
 }
 
 export const renderComparison = (report: ComparisonReport) => renderToString(<ComparisonView report={report} />);
@@ -156,6 +214,7 @@ function ComparisonView({ report }: { report: ComparisonReport }) {
       </Box>
       <Table title={all ? 'Cycles' : 'Cycles that differ'} columns={cycleColumns} rows={cycles.rows} empty="None 🎉" />
       <Table title={all ? 'Fortnights' : 'Fortnights that differ'} columns={fortnightColumns} rows={fortnights.rows} empty="None 🎉" />
+      {report.parents && <ParentsView parents={report.parents} />}
     </Box>
   );
 }

@@ -12,5 +12,14 @@
     "envelopes": { "C": "asset:cash:debit:savings", "D": "asset:cash:debit:reserve" },
     "receivable": "asset:receivable:sam"
   },
-  "sharedWith": "Sam"
+  "sharedWith": "Sam",
+  "parents": {
+    "file": "parents_balance.xlsx",
+    "party": "Sam",
+    "obligations": [
+      { "concept": "Allowance", "amountMxn": 1000, "days": [15, 31] },
+      { "concept": "Streaming (half)", "amountMxn": 120, "days": [31] }
+    ],
+    "evenOn": "2026-01-15"
+  }
 }
