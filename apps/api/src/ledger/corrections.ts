@@ -85,10 +85,11 @@ export async function reverseTransaction(db: Database, workspaceId: string, id: 
         external_ref: null,
       }))).execute();
 
-      // What the original paid is pending again, and its plan with it.
+      // What the original paid is pending again, and its plan with it. A new
+      // attempt lets charge-due charge it again under a new idempotency key.
       const reopened = await trx
         .updateTable('schedule_occurrence')
-        .set({ state: 'SCHEDULED', fulfilled_transaction_id: null, fulfilled_at: null })
+        .set((eb) => ({ state: 'SCHEDULED', fulfilled_transaction_id: null, fulfilled_at: null, attempt: eb('attempt', '+', 1) }))
         .where('workspace_id', '=', workspaceId)
         .where('fulfilled_transaction_id', '=', id)
         .returning('schedule_id')

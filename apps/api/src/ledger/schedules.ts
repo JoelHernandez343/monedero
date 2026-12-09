@@ -95,7 +95,7 @@ export function occurrenceQuery(db: Database, workspaceId: string) {
     .leftJoin('recurring_rule as r', 'r.schedule_id', 's.id')
     .leftJoin('installment_plan as i', 'i.schedule_id', 's.id')
     .select([
-      'o.id', 'o.schedule_id', 'o.sequence_no', 'o.due_on', 'o.expected_amount_atoms', 'o.state', 'o.fulfilled_transaction_id',
+      'o.id', 'o.schedule_id', 'o.sequence_no', 'o.due_on', 'o.expected_amount_atoms', 'o.state', 'o.fulfilled_transaction_id', 'o.attempt',
       's.schedule_type', 's.concept', 's.status as schedule_status', 'f.stable_name as account', 'f.id as account_id', 'f.account_type',
       'r.direction', 'r.auto_pay', 'r.shared_with_party_id', 'r.share_numerator', 'r.share_denominator', 'i.installment_count',
     ])
@@ -113,6 +113,16 @@ export function occurrenceBody(o: Row) {
     state: o.state, fulfilled_transaction_id: o.fulfilled_transaction_id, schedule_type: o.schedule_type, concept: o.concept,
     account: o.account, account_id: o.account_id, direction: o.direction, auto_pay: o.auto_pay, installment_count: o.installment_count,
   };
+}
+
+/**
+ * The idempotency key of charging an occurrence. The first attempt keeps the
+ * original form, so charges already recorded keep their keys; after a reversal
+ * reopens it, each new attempt gets its own key.
+ */
+export function chargeKey(scheduleId: string, sequenceNo: number, attempt: number): string {
+  const base = `schedule:${scheduleId}#${sequenceNo}`;
+  return attempt === 0 ? base : `${base}/${attempt}`;
 }
 
 /**
@@ -155,7 +165,7 @@ export async function chargeDue(db: Database, workspaceId: string, until: string
       type: o.account_type === 'CREDIT_CARD' ? 'PURCHASE' : 'CASH_EXPENSE',
       effectiveDate: o.due_on,
       description: o.schedule_type === 'INSTALLMENT' ? `${o.concept} (${o.sequence_no}/${o.installment_count})` : `${o.concept} · ${o.due_on.slice(0, 7)}`,
-      idempotencyKey: `schedule:${o.schedule_id}#${o.sequence_no}`,
+      idempotencyKey: chargeKey(o.schedule_id, o.sequence_no, o.attempt),
       fulfillsOccurrenceId: o.id,
       entries: [
         { ledgerAccountId: expense.id, amountAtoms: o.expected_amount_atoms - share, categoryId: category.id },

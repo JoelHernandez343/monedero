@@ -167,6 +167,7 @@ export interface Schedule {
 }
 
 export interface ScheduleOccurrence {
+  attempt: Generated<number>;
   due_on: string;
   expected_amount_atoms: bigint;
   fulfilled_at: Timestamp | null;

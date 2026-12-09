@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { uuidv7 } from '../src/ids.ts';
 import { imbalance } from '../src/ledger/post-transaction.ts';
+import { chargeKey } from '../src/ledger/schedules.ts';
 
 describe('imbalance', () => {
   test('is zero when debits equal credits', () => {
@@ -28,5 +29,16 @@ describe('uuidv7', () => {
     const earlier = uuidv7(Date.parse('2026-11-01T00:00:00Z'));
     const later = uuidv7(Date.parse('2026-11-02T00:00:00Z'));
     expect(earlier < later).toBe(true);
+  });
+});
+
+describe('chargeKey', () => {
+  test('keeps the original key on the first attempt', () => {
+    expect(chargeKey('plan', 2, 0)).toBe('schedule:plan#2');
+  });
+
+  test('gives each attempt after a reversal its own key', () => {
+    expect(chargeKey('plan', 2, 1)).toBe('schedule:plan#2/1');
+    expect(chargeKey('plan', 2, 2)).toBe('schedule:plan#2/2');
   });
 });

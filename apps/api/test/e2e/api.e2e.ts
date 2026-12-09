@@ -403,6 +403,24 @@ describe('corrections', () => {
     assert.equal(body.error, 'CANNOT_REVERSE');
   });
 
+  test('charges a reversed installment again', async () => {
+    const tv = (await request('GET', '/schedules')).body.find((s: { concept: string }) => s.concept === 'TV');
+    const second = await find(`schedule:${tv.id}#2`);
+    assert.equal((await request('POST', `/transactions/${second.id}/reverse`, {})).status, 201);
+
+    // Installment 1 (reversed before) and 2 are pending again: each is charged under a new key.
+    const charged = await request('POST', '/schedules/charge-due', { until: '2027-04-20' });
+    assert.deepEqual(charged.body.charged.map((c: { concept: string; due_on: string; created: boolean }) => `${c.concept} ${c.due_on} ${c.created}`),
+      ['TV 2027-01-05 true', 'TV 2027-02-05 true']);
+    assert.ok(await find(`schedule:${tv.id}#1/1`));
+    assert.ok(await find(`schedule:${tv.id}#2/1`));
+    const after = (await request('GET', '/schedules')).body.find((s: { concept: string }) => s.concept === 'TV');
+    assert.deepEqual([after.status, after.fulfilled, after.pending], ['COMPLETED', 3, 0]);
+
+    const again = await request('POST', '/schedules/charge-due', { until: '2027-04-20' });
+    assert.equal(again.body.charged.length, 0);
+  });
+
   test('edits what describes a transaction and the statement a payment applies to', async () => {
     const purchase = await find('e2e:groceries');
     assert.equal((await request('PATCH', `/transactions/${purchase.id}`, {

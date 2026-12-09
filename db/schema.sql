@@ -343,6 +343,9 @@ create table schedule_occurrence (
     ('SCHEDULED', 'FULFILLED', 'SKIPPED', 'CANCELLED')),
   fulfilled_transaction_id uuid,
   fulfilled_at timestamptz,
+  -- How many times a reversal reopened it. Charging it again needs a new
+  -- idempotency key, since the reversed charge keeps the previous one.
+  attempt smallint not null default 0 check (attempt >= 0),
   unique (workspace_id, id),
   unique (schedule_id, sequence_no),
   unique (fulfilled_transaction_id),
