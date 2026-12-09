@@ -1,4 +1,4 @@
-import type { ConfirmOccurrence, CreateSchedule } from '@monedero/contract';
+import type { CancelPurchase, ConfirmOccurrence, CreateSchedule } from '@monedero/contract';
 import type { Database } from '../db/client.ts';
 import { addDays, addMonths, dayOfMonth } from '../dates.ts';
 import { uuidv7 } from '../ids.ts';
@@ -272,4 +272,89 @@ export async function cancelSchedule(db: Database, workspaceId: string, id: stri
   });
   if (result === 0) throw new LedgerError('UNKNOWN_SCHEDULE', `Unknown schedule ${id}`);
   return result - 1;
+}
+
+/**
+ * The bank cancelled an MSI purchase. Every mode but UNTRACK records the refund
+ * on the card, on its date; SETTLE also charges the installments left at once and
+ * ends the plan. What was already charged stays: it happened. Retry-safe: each
+ * transaction has its key, and the plan ends only after both are recorded.
+ */
+export async function cancelPurchase(db: Database, workspaceId: string, id: string, input: CancelPurchase) {
+  const plan = await db
+    .selectFrom('schedule as s')
+    .innerJoin('installment_plan as i', 'i.schedule_id', 's.id')
+    .select(['s.id', 's.concept', 's.status', 's.account_id', 'i.total_amount_atoms', 'i.cancellation_transaction_id'])
+    .where('s.workspace_id', '=', workspaceId)
+    .where('s.id', '=', id)
+    .executeTakeFirst();
+  if (!plan) throw new LedgerError('UNKNOWN_SCHEDULE', `Unknown MSI plan ${id}`);
+
+  if (input.mode === 'UNTRACK') {
+    const cancelled = await cancelSchedule(db, workspaceId, id);
+    return { refundTransactionId: null, settleTransactionId: null, cancelledOccurrences: cancelled, status: 'CANCELLED', created: cancelled > 0 };
+  }
+
+  // A settled plan keeps its settling charge: asking again answers with it.
+  const settledWith = input.mode === 'SETTLE' ? plan.cancellation_transaction_id : null;
+  if (input.mode === 'SETTLE' && !settledWith && plan.status !== 'ACTIVE') {
+    throw new LedgerError('INVALID_SCHEDULE', `${plan.concept} is ${plan.status.toLowerCase()}: nothing is left to settle`);
+  }
+
+  const catalog = await chargeCatalog(db, workspaceId);
+  const expense = found(catalog.accounts.find((a) => a.code === 'expense:general'), 'no expense:general account');
+  const card = found(catalog.accounts.find((a) => a.financial_account_id === plan.account_id && a.role === 'CARD_LIABILITY'), `the card of ${plan.concept} has no liability account`);
+  const msi = found(catalog.categories.find((c) => c.code === 'MSI'), 'no MSI category');
+
+  const refundAtoms = input.refundAtoms ?? plan.total_amount_atoms;
+  const refund = await postTransaction(db, workspaceId, {
+    type: 'REFUND',
+    effectiveDate: input.date,
+    description: `Refund: ${plan.concept}`,
+    idempotencyKey: `schedule:${plan.id}:refund`,
+    entries: [
+      { ledgerAccountId: card.id, amountAtoms: refundAtoms },
+      { ledgerAccountId: expense.id, amountAtoms: -refundAtoms, categoryId: msi.id },
+    ],
+  });
+  if (input.mode === 'KEEP_INSTALLMENTS') {
+    return { refundTransactionId: refund.transactionId, settleTransactionId: null, cancelledOccurrences: 0, status: plan.status, created: refund.created };
+  }
+  if (settledWith) {
+    return { refundTransactionId: refund.transactionId, settleTransactionId: settledWith, cancelledOccurrences: 0, status: 'CANCELLED', created: false };
+  }
+
+  const left = await db
+    .selectFrom('schedule_occurrence')
+    .select(['id', 'expected_amount_atoms'])
+    .where('workspace_id', '=', workspaceId)
+    .where('schedule_id', '=', id)
+    .where('state', '=', 'SCHEDULED')
+    .execute();
+  const settleAtoms = input.settleAtoms ?? left.reduce((sum, o) => sum + o.expected_amount_atoms, 0n);
+  if (settleAtoms === 0n) throw new LedgerError('INVALID_SCHEDULE', `${plan.concept} has no installments left to settle`);
+  const settle = await postTransaction(db, workspaceId, {
+    type: 'PURCHASE',
+    effectiveDate: input.date,
+    description: `${plan.concept}: installments left, charged at once`,
+    idempotencyKey: `schedule:${plan.id}:settle`,
+    entries: [
+      { ledgerAccountId: expense.id, amountAtoms: settleAtoms, categoryId: msi.id },
+      { ledgerAccountId: card.id, amountAtoms: -settleAtoms },
+    ],
+  });
+
+  const cancelled = await db.transaction().execute(async (trx) => {
+    const result = await trx.updateTable('schedule_occurrence').set({ state: 'CANCELLED' })
+      .where('workspace_id', '=', workspaceId).where('schedule_id', '=', id).where('state', '=', 'SCHEDULED')
+      .executeTakeFirst();
+    await trx.updateTable('installment_plan').set({ cancellation_transaction_id: settle.transactionId })
+      .where('workspace_id', '=', workspaceId).where('schedule_id', '=', id)
+      .execute();
+    await trx.updateTable('schedule').set({ status: 'CANCELLED' })
+      .where('workspace_id', '=', workspaceId).where('id', '=', id)
+      .execute();
+    return Number(result.numUpdatedRows);
+  });
+  return { refundTransactionId: refund.transactionId, settleTransactionId: settle.transactionId, cancelledOccurrences: cancelled, status: 'CANCELLED', created: settle.created || refund.created };
 }

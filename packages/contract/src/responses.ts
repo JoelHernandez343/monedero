@@ -161,6 +161,14 @@ export const pendingReport = z.object({
 
 export const schedulesSynced = z.object({ generated: z.number().int() });
 export const scheduleCancelled = z.object({ cancelledOccurrences: z.number().int() });
+export const purchaseCancelled = z.object({
+  refundTransactionId: nullable(id),
+  settleTransactionId: nullable(id),
+  cancelledOccurrences: z.number().int(),
+  /** The plan's status after it: ACTIVE when the installments go on. */
+  status: z.string(),
+  created: z.boolean(),
+});
 
 export const scheduleSummary = z.object({
   id,

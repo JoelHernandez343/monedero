@@ -5,7 +5,7 @@ import type { Database } from '../db/client.ts';
 import { type Body, money } from '../http.ts';
 import { uuidv7 } from '../ids.ts';
 import { LedgerError } from '../ledger/post-transaction.ts';
-import { cancelSchedule, chargeDue, confirmOccurrence, installmentOccurrences, occurrenceBody, occurrenceQuery, syncRecurring } from '../ledger/schedules.ts';
+import { cancelPurchase, cancelSchedule, chargeDue, confirmOccurrence, installmentOccurrences, occurrenceBody, occurrenceQuery, syncRecurring } from '../ledger/schedules.ts';
 
 function validate(input: CreateSchedule): void {
   if (input.type === 'INSTALLMENT') {
@@ -155,6 +155,13 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
       })),
       waiting: result.waiting.map(occurrenceBody),
     } satisfies Body<typeof responses.chargeDueResult>);
+  });
+
+  // The bank cancelled an MSI purchase: a refund, and the installments left go on,
+  // are charged at once, or are just not tracked anymore.
+  app.post('/schedules/:id/cancel-purchase', zValidator('json', requests.cancelPurchase), async (c) => {
+    const result = await cancelPurchase(db, workspaceId, c.req.param('id'), c.req.valid('json'));
+    return c.json(result satisfies Body<typeof responses.purchaseCancelled>, result.created ? 201 : 200);
   });
 
   // What is not paid yet will not be charged; what was paid stays.

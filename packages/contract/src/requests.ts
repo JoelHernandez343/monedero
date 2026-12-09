@@ -139,6 +139,22 @@ export const createSchedule = z.object({
   occurrences: z.array(occurrence).default([]),
 });
 
+/**
+ * The bank cancelled an MSI purchase. KEEP_INSTALLMENTS: it refunded the purchase
+ * and keeps charging the installments (the plan goes on). SETTLE: it refunded the
+ * purchase and charged every installment left at once (the plan ends). UNTRACK:
+ * no refund; the installments left are just not charged.
+ */
+export const cancelPurchase = z.object({
+  mode: z.enum(['KEEP_INSTALLMENTS', 'SETTLE', 'UNTRACK']),
+  /** When the bank refunded it (and, settling, charged what was left). */
+  date: isoDate,
+  /** The refund, by default the plan's total. */
+  refundAtoms: positiveAtoms.optional(),
+  /** Settling: what the bank charged for the installments left, by default their sum. */
+  settleAtoms: positiveAtoms.optional(),
+});
+
 /** Up to which date to create the occurrences of recurring rules (and, for charge-due, charge them). */
 export const scheduleHorizon = z.object({ until: isoDate });
 
@@ -175,6 +191,8 @@ export type CreateCardInput = z.input<typeof createCard>;
 export type CreateCycleInput = z.input<typeof createCycle>;
 export type ConfirmOccurrenceInput = z.input<typeof confirmOccurrence>;
 export type ConfirmOccurrence = z.output<typeof confirmOccurrence>;
+export type CancelPurchaseInput = z.input<typeof cancelPurchase>;
+export type CancelPurchase = z.output<typeof cancelPurchase>;
 export type UpdateCardInput = z.input<typeof updateCard>;
 export type EditTransactionInput = z.input<typeof editTransaction>;
 export type CorrectTransactionInput = z.input<typeof correctTransaction>;

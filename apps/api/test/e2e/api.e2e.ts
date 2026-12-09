@@ -683,3 +683,64 @@ describe('projection', () => {
     assert.equal(body.fortnights[0]?.income_atoms, '0');
   });
 });
+
+describe('cancelling an MSI purchase', () => {
+  const plan = async (key: string, concept: string, total: number, installments: number) => {
+    const created = await request('POST', '/schedules', {
+      type: 'INSTALLMENT', idempotencyKey: key, accountId: CARD_ACCOUNT, concept, status: 'ACTIVE', startsOn: '2027-09-10',
+      installment: { totalAtoms: mxn(total), installmentCount: installments },
+    });
+    assert.equal(created.status, 201);
+    return created.body.scheduleId as string;
+  };
+  const states = async (concept: string) => (await request('GET', '/occurrences')).body
+    .filter((o: { concept: string }) => o.concept === concept).map((o: { state: string }) => o.state);
+  const amounts = async (id: string | null) => (await request('GET', `/transactions/${id}`)).body.entries.map((e: { amount_atoms: string }) => e.amount_atoms);
+
+  test('keeps the installments when the bank refunds the purchase and goes on charging them', async () => {
+    const laptop = await plan('e2e:msi-laptop', 'Laptop', 3_000, 3);
+    await request('POST', '/schedules/charge-due', { until: '2027-10-10' }); // installments 1 and 2
+
+    const { status, body } = await request('POST', `/schedules/${laptop}/cancel-purchase`, { mode: 'KEEP_INSTALLMENTS', date: '2027-10-12' });
+    assert.equal(status, 201);
+    assert.deepEqual([body.status, body.cancelledOccurrences, body.settleTransactionId], ['ACTIVE', 0, null]);
+    const refund = (await request('GET', `/transactions/${body.refundTransactionId}`)).body;
+    assert.deepEqual([refund.transaction_type, refund.effective_date], ['REFUND', '2027-10-12']);
+    assert.deepEqual(refund.entries.map((e: { amount_atoms: string }) => e.amount_atoms), [mxn(3_000), mxn(-3_000)]);
+    assert.deepEqual(await states('Laptop'), ['FULFILLED', 'FULFILLED', 'SCHEDULED']);
+
+    const again = await request('POST', `/schedules/${laptop}/cancel-purchase`, { mode: 'KEEP_INSTALLMENTS', date: '2027-10-12' });
+    assert.deepEqual([again.status, again.body.refundTransactionId], [200, body.refundTransactionId]);
+  });
+
+  test('settles the installments left at once and ends the plan', async () => {
+    const console = await plan('e2e:msi-console', 'Console', 1_200, 4);
+    await request('POST', '/schedules/charge-due', { until: '2027-10-10' }); // installments 1 and 2
+
+    const { status, body } = await request('POST', `/schedules/${console}/cancel-purchase`, { mode: 'SETTLE', date: '2027-10-12' });
+    assert.equal(status, 201);
+    assert.deepEqual([body.status, body.cancelledOccurrences], ['CANCELLED', 2]);
+    assert.deepEqual(await amounts(body.refundTransactionId), [mxn(1_200), mxn(-1_200)]);
+    assert.deepEqual(await amounts(body.settleTransactionId), [mxn(600), mxn(-600)]); // the two installments left
+    assert.deepEqual(await states('Console'), ['FULFILLED', 'FULFILLED', 'CANCELLED', 'CANCELLED']);
+    // The refund and the charge land on the same statement and net out in the MSI column.
+    const lines = await Promise.all([body.refundTransactionId, body.settleTransactionId].map(async (id: string) =>
+      (await request('GET', `/transactions/${id}`)).body.entries.find((e: { card_cycle_id: string | null }) => e.card_cycle_id).card_cycle_id));
+    assert.equal(lines[0], lines[1]);
+
+    const again = await request('POST', `/schedules/${console}/cancel-purchase`, { mode: 'SETTLE', date: '2027-10-12' });
+    assert.deepEqual([again.status, again.body.settleTransactionId], [200, body.settleTransactionId]);
+    const charged = await request('POST', '/schedules/charge-due', { until: '2027-12-31' });
+    assert.ok(!charged.body.charged.some((c: { concept: string }) => c.concept === 'Console'));
+  });
+
+  test('just stops tracking a plan without a refund', async () => {
+    const headphones = await plan('e2e:msi-headphones', 'Headphones', 400, 2);
+    const { status, body } = await request('POST', `/schedules/${headphones}/cancel-purchase`, { mode: 'UNTRACK', date: '2027-10-20' });
+    assert.equal(status, 201);
+    assert.deepEqual([body.status, body.cancelledOccurrences, body.refundTransactionId], ['CANCELLED', 2, null]);
+    assert.deepEqual(await states('Headphones'), ['CANCELLED', 'CANCELLED']);
+    const settled = await request('POST', `/schedules/${headphones}/cancel-purchase`, { mode: 'SETTLE', date: '2027-10-20' });
+    assert.equal(settled.status, 422);
+  });
+});
