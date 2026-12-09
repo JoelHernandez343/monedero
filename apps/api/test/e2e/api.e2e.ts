@@ -421,6 +421,31 @@ describe('corrections', () => {
     assert.equal(again.body.charged.length, 0);
   });
 
+  test('corrects an installment: the corrected version pays it and the plan stays completed', async () => {
+    const tv = (await request('GET', '/schedules')).body.find((s: { concept: string }) => s.concept === 'TV');
+    const third = (await request('GET', `/transactions/${(await find(`schedule:${tv.id}#3`)).id}`)).body;
+    const { status, body } = await request('POST', `/transactions/${third.id}/correct`, { transaction: {
+      type: third.transaction_type, effectiveDate: third.effective_date, description: 'TV (3/3) corrected', idempotencyKey: 'e2e:tv-3-corrected',
+      fulfillsOccurrenceId: third.fulfills_occurrence_id,
+      entries: third.entries.map((e: { ledger_account_id: string; amount_atoms: string; category_id: string | null; card_cycle_id: string | null }) => ({
+        ledgerAccountId: e.ledger_account_id, amountAtoms: e.amount_atoms,
+        ...(e.category_id ? { categoryId: e.category_id } : {}), ...(e.card_cycle_id ? { cardCycleId: e.card_cycle_id } : {}),
+      })),
+    } });
+    assert.equal(status, 201);
+    assert.equal((await request('GET', `/transactions/${body.transactionId}`)).body.fulfills_occurrence_id, third.fulfills_occurrence_id);
+    const after = (await request('GET', '/schedules')).body.find((s: { concept: string }) => s.concept === 'TV');
+    assert.deepEqual([after.status, after.fulfilled, after.pending], ['COMPLETED', 3, 0]);
+  });
+
+  test('does not link a reversed transaction to what it pays', async () => {
+    const power = (await request('GET', '/occurrences')).body.find((o: { concept: string; state: string }) => o.concept === 'Power' && o.state === 'SCHEDULED');
+    const reversed = await find('e2e:tv-1');
+    const { status, body } = await request('PATCH', `/transactions/${reversed.id}`, { fulfillsOccurrenceId: power.id });
+    assert.equal(status, 422);
+    assert.equal(body.error, 'INVALID_EDIT');
+  });
+
   test('edits what describes a transaction and the statement a payment applies to', async () => {
     const purchase = await find('e2e:groceries');
     assert.equal((await request('PATCH', `/transactions/${purchase.id}`, {
@@ -451,6 +476,17 @@ describe('corrections', () => {
     assert.deepEqual(visible.map((t: { amount_atoms: string }) => t.amount_atoms), [mxn(16_000)]);
     const after = (await request('GET', '/balances')).body.find((b: { code: string }) => b.code === 'asset:cash:test:available').balance_atoms;
     assert.equal(BigInt(after) - BigInt(before), BigInt(mxn(1_000)));
+  });
+
+  test('leaves the original untouched when the corrected version is invalid', async () => {
+    const purchase = await find('e2e:groceries');
+    const { status, body } = await request('POST', `/transactions/${purchase.id}/correct`, { transaction: {
+      type: 'PURCHASE', effectiveDate: '2026-11-10', description: 'Súper', idempotencyKey: 'e2e:groceries-bad-fix',
+      entries: [{ ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(900) }, { ledgerAccountId: ACCOUNT.card, amountAtoms: mxn(-1_000) }],
+    } });
+    assert.equal(status, 422);
+    assert.equal(body.error, 'UNBALANCED');
+    assert.equal((await find('e2e:groceries')).reversed_by_id, null);
   });
 });
 
@@ -486,6 +522,34 @@ describe('contract', () => {
 });
 
 describe('ledger rules', () => {
+  test('rejects a cycle of another card', async () => {
+    const other = await request('POST', '/accounts', { name: 'Tarjeta E2E', type: 'CREDIT_CARD', creditLimitAtoms: mxn(30_000), closingDay: 3, paymentWindowDays: 20 });
+    const { status, body } = await post({
+      type: 'PURCHASE', effectiveDate: '2026-11-20', description: 'Wrong cycle', idempotencyKey: 'e2e:other-card-cycle',
+      entries: [{ ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(100) }, { ledgerAccountId: other.body.ledgerAccountId, amountAtoms: mxn(-100), cardCycleId: CYCLE.nov }],
+    });
+    assert.equal(status, 422);
+    assert.equal(body.error, 'INVALID_CYCLE');
+  });
+
+  test('rejects a cycle on a line that is not a card', async () => {
+    const { status, body } = await post({
+      type: 'PURCHASE', effectiveDate: '2026-11-20', description: 'Cycle on expense', idempotencyKey: 'e2e:expense-cycle',
+      entries: [{ ledgerAccountId: ACCOUNT.expense, amountAtoms: mxn(100), cardCycleId: CYCLE.nov }, { ledgerAccountId: ACCOUNT.card, amountAtoms: mxn(-100) }],
+    });
+    assert.equal(status, 422);
+    assert.equal(body.error, 'INVALID_CYCLE');
+  });
+
+  test('rejects a card payment that does not name its cycle', async () => {
+    const { status, body } = await post({
+      type: 'CARD_PAYMENT', effectiveDate: '2026-11-20', description: 'Payment without cycle', idempotencyKey: 'e2e:payment-no-cycle',
+      entries: [{ ledgerAccountId: ACCOUNT.card, amountAtoms: mxn(100) }, { ledgerAccountId: ACCOUNT.available, amountAtoms: mxn(-100) }],
+    });
+    assert.equal(status, 422);
+    assert.equal(body.error, 'INVALID_CYCLE');
+  });
+
   test('pages transactions newest first', async () => {
     const first = (await request('GET', '/transactions?limit=2')).body;
     const second = (await request('GET', '/transactions?limit=2&offset=2')).body;

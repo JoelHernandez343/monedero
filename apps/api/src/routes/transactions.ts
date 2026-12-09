@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
 import { type Body, money } from '../http.ts';
-import { editTransaction, reverseTransaction } from '../ledger/corrections.ts';
+import { correctTransaction, editTransaction, reverseTransaction } from '../ledger/corrections.ts';
 import { postTransaction } from '../ledger/post-transaction.ts';
 
 export function transactionRoutes(db: Database, workspaceId: string): Hono {
@@ -59,13 +59,10 @@ export function transactionRoutes(db: Database, workspaceId: string): Hono {
     return c.json((await transactionDetail(db, workspaceId, c.req.param('id')))! satisfies Body<typeof responses.transactionDetail>);
   });
 
-  // Reverses the transaction, then records its corrected version. Not one
-  // database transaction, but retry-safe: both steps are idempotent, so sending
-  // the same request again finishes what a failure interrupted.
+  // Reverses the transaction, then records its corrected version (checked first).
   app.post('/transactions/:id/correct', zValidator('json', requests.correctTransaction), async (c) => {
-    const reversal = await reverseTransaction(db, workspaceId, c.req.param('id'));
-    const corrected = await postTransaction(db, workspaceId, c.req.valid('json').transaction);
-    return c.json({ reversalId: reversal.transactionId, ...corrected } satisfies Body<typeof responses.transactionCorrected>, corrected.created ? 201 : 200);
+    const result = await correctTransaction(db, workspaceId, c.req.param('id'), c.req.valid('json').transaction);
+    return c.json(result satisfies Body<typeof responses.transactionCorrected>, result.created ? 201 : 200);
   });
 
   return app;

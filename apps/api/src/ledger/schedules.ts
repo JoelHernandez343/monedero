@@ -175,21 +175,7 @@ export async function chargeDue(db: Database, workspaceId: string, until: string
     });
     charged.push({ occurrence: o, ...result });
   }
-  await completeFinishedPlans(db, workspaceId);
   return { generated, charged, waiting: due.filter((o) => !automatic(o)) };
-}
-
-/** An installment plan with nothing left to pay is completed. */
-export async function completeFinishedPlans(db: Database, workspaceId: string) {
-  await db.updateTable('schedule')
-    .set({ status: 'COMPLETED' })
-    .where('workspace_id', '=', workspaceId)
-    .where('schedule_type', '=', 'INSTALLMENT')
-    .where('status', '=', 'ACTIVE')
-    .where((eb) => eb.not(eb.exists(
-      eb.selectFrom('schedule_occurrence as o').select('o.id').whereRef('o.schedule_id', '=', 'schedule.id').where('o.state', '=', 'SCHEDULED'),
-    )))
-    .execute();
 }
 
 /** Cancels a plan: what was not paid yet will not be charged. */

@@ -2,7 +2,8 @@ import type { EditTransactionInput } from '@monedero/contract';
 import type { Database } from '../db/client.ts';
 import { uuidv7 } from '../ids.ts';
 import { LedgerError } from './errors.ts';
-import { completeFinishedPlans } from './schedules.ts';
+import { checkTransaction, findByIdempotencyKey, postTransaction, type PostTransactionInput } from './post-transaction.ts';
+import { completeFinishedPlans } from './plan-status.ts';
 
 // Correcting what was recorded. Money is never edited: a reversal mirrors the
 // original on its own date, and the right version is recorded again. What only
@@ -114,6 +115,20 @@ export async function reverseTransaction(db: Database, workspaceId: string, id: 
   return { transactionId: reversalId, created: true };
 }
 
+/**
+ * Reverses a transaction and records its corrected version. The corrected version
+ * is checked first, so a bad request leaves the original untouched. Not one
+ * database transaction, but retry-safe: both steps are idempotent, so sending the
+ * same request again finishes what a failure interrupted.
+ */
+export async function correctTransaction(db: Database, workspaceId: string, id: string, corrected: PostTransactionInput) {
+  const alreadyPosted = await findByIdempotencyKey(db, workspaceId, corrected.idempotencyKey);
+  if (!alreadyPosted) await checkTransaction(db, workspaceId, corrected, { replacing: id });
+  const reversal = await reverseTransaction(db, workspaceId, id);
+  const result = await postTransaction(db, workspaceId, corrected);
+  return { reversalId: reversal.transactionId, ...result };
+}
+
 /** Edits what describes a transaction. Lines of a reversed transaction or a reversal keep their classification, so both stay mirrors. */
 export async function editTransaction(db: Database, workspaceId: string, id: string, input: EditTransactionInput) {
   const header = await db
@@ -161,6 +176,7 @@ export async function editTransaction(db: Database, workspaceId: string, id: str
     const paysSomething = await db.selectFrom('schedule_occurrence').select('id').where('fulfilled_transaction_id', '=', id).executeTakeFirst();
     if (paysSomething) throw new LedgerError('INVALID_EDIT', 'This transaction already pays a scheduled occurrence');
     if (header.reversal_of_id) throw new LedgerError('INVALID_EDIT', 'A reversal pays nothing');
+    if (await findReversal(db, workspaceId, id)) throw new LedgerError('INVALID_EDIT', 'A reversed transaction pays nothing');
   }
   await db.transaction().execute(async (trx) => {
     await trx.updateTable('financial_transaction')
