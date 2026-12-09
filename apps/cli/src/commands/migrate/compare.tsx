@@ -1,5 +1,6 @@
 import { Box, Text, renderToString } from 'ink';
 import { api } from '../../api.ts';
+import { addDays } from '../../dates.ts';
 import { cardForWorkbookName, ENVELOPE_COLUMNS, workbookConfig } from '../../import/config.ts';
 import { formatAtoms } from '../../money.ts';
 import { Table, type Column } from '../../ui/table.tsx';
@@ -34,7 +35,8 @@ async function compare(dir: string, until: string): Promise<{ cycles: CycleCompa
     api.debtReport(),
     api.cashReport(),
   ]);
-  const apiCycles = new Map(debt.map((row) => [`${row.account}|${row.closes_on}`, row]));
+  // A debt row's date is the day before its cycle starts (the previous closing).
+  const apiCycles = new Map(debt.map((row) => [`${row.account}|${addDays(row.starts_on, -1)}`, row]));
 
   const cycles: CycleComparison[] = workbook.debt
     .filter((row) => row.period <= until && cardForWorkbookName(row.account))
@@ -43,7 +45,7 @@ async function compare(dir: string, until: string): Promise<{ cycles: CycleCompa
       const apiRow = apiCycles.get(`${account}|${row.period}`);
       return {
         account,
-        closesOn: row.period,
+        closesOn: apiRow?.closes_on ?? '—',
         address: `debt!N${row.row}`,
         // The workbook's N adds projections (fixed_future, remaining budget,
         // simulation); the API reports recorded debt only, so compare N minus them.

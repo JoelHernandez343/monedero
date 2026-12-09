@@ -14,3 +14,10 @@ describe('addMonths', () => {
     expect(addMonths('2026-01-31', 1)).toBe('2026-02-28');
   });
 });
+
+describe('addMonths with a day', () => {
+  test('moves to that day of the month, clamped to its last day', () => {
+    expect(addMonths('2026-02-28', 1, 30)).toBe('2026-03-30');
+    expect(addMonths('2026-01-30', 1, 30)).toBe('2026-02-28');
+  });
+});

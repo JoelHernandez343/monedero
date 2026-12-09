@@ -155,16 +155,29 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
       paymentWindowDays: card.paymentWindowDays,
     }));
 
-  const cycles: PlanCycle[] = [];
-  for (const card of cards) {
-    const closings = [...new Set(debtRows.filter((row) => row.card === card.name).map((row) => row.period))].sort();
-    closings.forEach((closesOn, index) => cycles.push({
-      card: card.name,
-      startsOn: index === 0 ? addDays(addMonths(closesOn, -1), 1) : addDays(closings[index - 1]!, 1),
-      closesOn,
-      dueOn: addDays(closesOn, card.paymentWindowDays),
-    }));
-  }
+  // A debt row's date is when its cycle starts: the closing date of the previous
+  // statement. The cycle closes on the card's next row date, or a month later on
+  // its closing day for the last row.
+  const closesOnByRow = new Map<string, string>();
+  const cycles: PlanCycle[] = cards.flatMap((card) => {
+    const periods = [...new Set(debtRows.filter((row) => row.card === card.name).map((row) => row.period))].toSorted();
+    return periods.map((period, index) => {
+      const closesOn = periods[index + 1] ?? addMonths(period, 1, card.closingDay);
+      closesOnByRow.set(`${card.name}|${period}`, closesOn);
+      return { card: card.name, startsOn: addDays(period, 1), closesOn, dueOn: addDays(closesOn, card.paymentWindowDays) };
+    });
+  });
+  const cycleOf = (row: { card: string; period: string }) => {
+    const closesOn = closesOnByRow.get(`${row.card}|${row.period}`);
+    if (closesOn === undefined) throw new Error(`No cycle for ${row.card} starting after ${row.period}`);
+    return { card: row.card, startsOn: addDays(row.period, 1), closesOn };
+  };
+  // The workbook only has a cycle's totals: its charges are dated on its closing
+  // date, or on the cutoff while the cycle is still open.
+  const chargeDate = (cycle: { startsOn: string; closesOn: string }) => {
+    if (cycle.closesOn <= until) return cycle.closesOn;
+    return cycle.startsOn > until ? cycle.startsOn : until;
+  };
 
   // MSI plans: which installments the debt sheet references, in period order.
   const deferredByRow = new Map(workbook.deferred.map((plan) => [plan.row, plan]));
@@ -174,9 +187,11 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
 
   // Debt sheet: one transaction per amount of each input cell.
   for (const row of [...debtRows].sort((a, b) => a.period.localeCompare(b.period) || a.row - b.row)) {
-    const cycle = { card: row.card, closesOn: row.period };
+    const { startsOn, closesOn } = cycleOf(row);
+    const cycle = { card: row.card, closesOn };
     const card = { card: row.card };
-    const where = `${row.card} · closes ${row.period}`;
+    const chargedOn = chargeDate({ startsOn, closesOn });
+    const where = `${row.card} · closes ${closesOn}`;
 
     for (const [column, { label, category }] of Object.entries(DEBT_COLUMNS) as [keyof typeof DEBT_COLUMNS, { label: string; category: string }][]) {
       const cell = row.cells[column];
@@ -184,7 +199,7 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
       terms.forEach((term, i) => transactions.push({
         key: `${SOURCE}:${cell.address}#${i + 1}`,
         type: 'PURCHASE',
-        effectiveDate: row.period,
+        effectiveDate: chargedOn,
         description: `${label}, imported · ${where} · ${termLabel(cell.address, i, terms.length, term)}`,
         lines: [
           { account: ACCOUNT.expense, amountAtoms: term.atoms, category },
@@ -198,7 +213,7 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
     externalTerms.forEach((term, i) => transactions.push({
       key: `${SOURCE}:${external.address}#${i + 1}`,
       type: 'PURCHASE',
-      effectiveDate: row.period,
+      effectiveDate: chargedOn,
       description: `Purchase owed to you, imported · ${where} · ${termLabel(external.address, i, externalTerms.length, term)}`,
       lines: [
         { account: { code: accounts.receivable }, amountAtoms: term.atoms },
@@ -224,7 +239,7 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
       transactions.push({
         key: `${SOURCE}:${deferred.address}#${i + 1}`,
         type: 'PURCHASE',
-        effectiveDate: row.period,
+        effectiveDate: chargedOn,
         description: plan
           ? `MSI ${plan.concept}${fulfills ? ` (${fulfills.sequenceNo}/${plan.periods})` : ''} · ${where}`
           : `MSI, imported · ${where} · ${termLabel(deferred.address, i, deferredTerms.length, term)}`,
@@ -241,7 +256,7 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
     prepaidTerms.forEach((term, i) => transactions.push({
       key: `${SOURCE}:${prepaid.address}#${i + 1}`,
       type: 'CORRECTION',
-      effectiveDate: row.period,
+      effectiveDate: chargedOn,
       description: `Prepayment or correction, imported · ${where} · ${termLabel(prepaid.address, i, prepaidTerms.length, term)}`,
       // prepaid is subtracted from the subtotal: a positive amount reduces the card debt.
       lines: [
@@ -381,9 +396,10 @@ export function planBalanceImport(workbook: BalanceWorkbook, until: string): Imp
         warnings.push({ address: F.address, message: `Payment "${term.text}" is not linked to an imported card cycle; posted against the clearing account` });
       }
       const paid = -term.atoms; // payments are negative in the workbook
-      tx(`${F.address}#${i + 1}`, 'CARD_PAYMENT', debtRow ? `Payment to ${debtRow.card} · closes ${debtRow.period}` : `Unlinked card payment (${F.address})`, [
-        debtRow
-          ? { account: { card: debtRow.card }, amountAtoms: paid, cycle: { card: debtRow.card, closesOn: debtRow.period } }
+      const paidCycle = debtRow ? cycleOf(debtRow) : undefined;
+      tx(`${F.address}#${i + 1}`, 'CARD_PAYMENT', paidCycle ? `Payment to ${paidCycle.card} · closes ${paidCycle.closesOn}` : `Unlinked card payment (${F.address})`, [
+        paidCycle
+          ? { account: { card: paidCycle.card }, amountAtoms: paid, cycle: { card: paidCycle.card, closesOn: paidCycle.closesOn } }
           : { account: ACCOUNT.clearing, amountAtoms: paid },
         { account: available, amountAtoms: -paid },
       ]);

@@ -53,10 +53,18 @@ const amountOn = (tx: PlanTransaction | undefined, code: string) =>
   tx?.lines.find((line) => 'code' in line.account && line.account.code === code)?.amountAtoms;
 
 describe('planBalanceImport', () => {
-  test('creates the card and its cycles from the debt rows', () => {
+  test('creates the card and its cycles from the debt rows, each starting after its row date', () => {
     expect(plan.cards.map((c) => [c.name, c.closingDay])).toEqual([['Card A', 5]]);
-    expect(plan.cycles[0]).toEqual({ card: 'Card A', startsOn: '2025-12-06', closesOn: '2026-01-05', dueOn: '2026-01-25' });
-    expect(plan.cycles[1]!.startsOn).toBe('2026-01-06');
+    // A row's date is the previous closing: the cycle closes on the next row's date.
+    expect(plan.cycles[0]).toEqual({ card: 'Card A', startsOn: '2026-01-06', closesOn: '2026-02-05', dueOn: '2026-02-25' });
+    // The last row closes a month later, on the card's closing day.
+    expect(plan.cycles[1]).toEqual({ card: 'Card A', startsOn: '2026-02-06', closesOn: '2026-03-05', dueOn: '2026-03-25' });
+  });
+
+  test('dates the charges of a cycle on its closing, or on the cutoff while it is open', () => {
+    expect(byKey('debt!C2#1')!.effectiveDate).toBe('2026-02-05');
+    expect(planBalanceImport(workbook, '2026-02-20').transactions.find((tx) => tx.key === 'workbook:balance:debt!C3#1')!.effectiveDate)
+      .toBe('2026-02-20');
   });
 
   test('splits a spending formula into one purchase per amount, keeping signs', () => {
@@ -81,7 +89,7 @@ describe('planBalanceImport', () => {
 
   test('links a card payment to the cycle the formula references', () => {
     const payment = byKey('balance!F2#1')!;
-    expect(payment.lines[0]).toEqual({ account: { card: 'Card A' }, amountAtoms: 4_305_000n, cycle: { card: 'Card A', closesOn: '2026-01-05' } });
+    expect(payment.lines[0]).toEqual({ account: { card: 'Card A' }, amountAtoms: 4_305_000n, cycle: { card: 'Card A', closesOn: '2026-02-05' } });
   });
 
   test('posts literal amounts in the debit formula as income and carries the rest', () => {

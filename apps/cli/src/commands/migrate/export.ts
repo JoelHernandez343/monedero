@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import ExcelJS from 'exceljs';
 import { api, type CashReportRow, type DebtReportRow } from '../../api.ts';
+import { addDays } from '../../dates.ts';
 import { cards, ENVELOPE_COLUMNS, workbookConfig } from '../../import/config.ts';
 import { atomsToNumber } from '../../money.ts';
 import { outputDir } from '../../paths.ts';
@@ -36,7 +37,8 @@ function debtSheet(workbook: ExcelJS.Workbook, rows: DebtReportRow[]) {
     const r = i + 2;
     const n = (atoms: string) => atomsToNumber(atoms);
     sheet.addRow([
-      new Date(`${row.closes_on}T00:00:00Z`), row.account,
+      // The workbook dates a cycle by the previous closing, the day before it starts.
+      new Date(`${addDays(row.starts_on, -1)}T00:00:00Z`), row.account,
       n(row.monthly_spending), n(row.transport), n(row.food), n(row.deferred), n(row.fixed), n(row.external),
       null, null, null,
       { formula: `SUM(C${r}:K${r})`, result: n(row.subtotal) },

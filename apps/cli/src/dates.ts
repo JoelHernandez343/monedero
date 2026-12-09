@@ -10,10 +10,12 @@ export function addDays(date: string, days: number): string {
   return format(d);
 }
 
-/** Same day of the month, clamped to the month's last day (Jan 31 + 1 month = Feb 28). */
-export function addMonths(date: string, months: number): string {
+/**
+ * Same day of the month (or `day`), clamped to the month's last day
+ * (Jan 31 + 1 month = Feb 28).
+ */
+export function addMonths(date: string, months: number, day = parse(date).getUTCDate()): string {
   const d = parse(date);
-  const day = d.getUTCDate();
   d.setUTCDate(1);
   d.setUTCMonth(d.getUTCMonth() + months);
   const lastDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
