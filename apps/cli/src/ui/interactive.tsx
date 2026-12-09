@@ -6,7 +6,7 @@ import { CaptureContext } from './hooks.ts';
 import {
   CancelPurchaseForm, ChargeDueForm, SettleForm, ConfirmChargeForm, EnvelopeForm, ExpenseForm, FixedChargeForm, IncomeForm, MsiForm, PaymentForm, RefundForm, ReimbursementForm,
 } from './forms.tsx';
-import { BalancesView, CardsView, SchedulesView, SpendingView, TransactionsView } from './views.tsx';
+import { BalancesView, CardsView, PeopleView, SchedulesView, SpendingView, TransactionsView } from './views.tsx';
 
 type Done = (message: string) => void;
 
@@ -18,6 +18,7 @@ const MENU: Entry[] = [
   { label: 'Monthly spending', hint: 'By category; ←→ changes the month', render: () => <SpendingView /> },
   { label: 'MSI and fixed charges', hint: 'Active MSI, their history, and fixed charges', render: () => <SchedulesView /> },
   { label: 'Transactions', hint: 'Every transaction, newest first', render: () => <TransactionsView /> },
+  { label: 'People', hint: 'What you and someone owe each other, fortnight by fortnight', render: () => <PeopleView /> },
   { label: 'Start a fortnight', hint: 'What is pending, then the deposit, gains, and what to set aside', form: true, render: (done) => <FortnightWizard onDone={done} /> },
   { label: 'Record an expense', hint: 'Paid with a card or cash; part or all may be owed to you', form: true, render: (done) => <ExpenseForm onDone={done} /> },
   { label: 'Record income', hint: 'E.g. the fortnight\'s salary', form: true, render: (done) => <IncomeForm onDone={done} /> },

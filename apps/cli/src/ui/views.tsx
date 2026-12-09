@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import { Box, Text, useInput } from 'ink';
 import { api, type Balance, type DebtReportRow, type Projection, type ScheduleSummary } from '../api.ts';
-import { addMonths, today } from '../dates.ts';
+import { addDays, addMonths, today } from '../dates.ts';
 import { formatAtoms } from '../money.ts';
-import { loadCatalog } from '../movements.ts';
+import { loadCatalog, people } from '../movements.ts';
+import { partyFortnight, partyLines } from '../commands/party.tsx';
 import { CardEditForm, CorrectTransactionForm, CycleEditForm, EditTransactionForm } from './forms.tsx';
 import { pageOf, useApi, useCapture } from './hooks.ts';
 import { Table } from './table.tsx';
@@ -135,6 +136,7 @@ function ProjectedFortnight({ fortnight: f, projection, position }: { fortnight:
         {f.card_payments.map((p) => line(`${p.card} (due ${p.due_on})`, `-${p.atoms}`, 'yellow'))}
         {BigInt(f.fixed_atoms) > 0n && line('Fixed charges from cash', `-${f.fixed_atoms}`, 'yellow')}
         {f.budget.map((b) => line(`Budget left for ${b.month}`, `-${b.atoms}`, 'yellow'))}
+        {f.parties.filter((p) => BigInt(p.settle_atoms) > 0n).map((p) => line(`Pay ${p.party}`, `-${p.settle_atoms}`, 'yellow'))}
       </Box>
       <Box flexDirection="column" marginTop={1}>
         {line('Left at the end', f.left_atoms, left < 0n ? 'red' : 'cyan')}
@@ -278,6 +280,34 @@ const SECTIONS: { title: string; rows: (all: ScheduleSummary[]) => ScheduleSumma
       .toSorted((a, b) => Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || a.concept.localeCompare(b.concept)),
   },
 ];
+
+// --- People: the balance with someone, fortnight by fortnight -----------------------------
+
+export function PeopleView() {
+  const catalog = useApi(() => loadCatalog(), []);
+  const everyone = catalog.data ? people(catalog.data) : [];
+  const [personIndex, setPersonIndex] = useState(0);
+  const [date, setDate] = useState(today());
+  const person = everyone[personIndex % Math.max(everyone.length, 1)];
+  const fortnight = useApi(() => (person ? partyFortnight(person, date) : Promise.resolve(undefined)), [person?.partyId, date]);
+  useInput((input, key) => {
+    const f = fortnight.data?.fortnight;
+    if (key.leftArrow && f) setDate(addDays(f.starts_on, -1));
+    if (key.rightArrow && f) setDate(addDays(f.ends_on, 1));
+    if (input === 'p' && everyone.length > 0) setPersonIndex((i) => (i + 1) % everyone.length);
+  });
+  if (catalog.data && everyone.length === 0) return <Text dimColor>Nobody to show: share an expense with someone first</Text>;
+  return (
+    <Loading error={catalog.error ?? fortnight.error}>
+      {fortnight.data && (
+        <Box flexDirection="column">
+          {partyLines(fortnight.data).map((line, i) => <Text key={i} {...(i === 0 ? { bold: true, color: 'cyan' } : {})}>{line}</Text>)}
+        </Box>
+      )}
+      <Footer keys={`←→ earlier/later fortnight · p next person · ${BACK}`} />
+    </Loading>
+  );
+}
 
 export function SchedulesView() {
   const { data, error } = useApi(() => api.schedules(), []);

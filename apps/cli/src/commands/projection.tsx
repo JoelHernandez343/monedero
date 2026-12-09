@@ -40,6 +40,7 @@ export const renderProjection = (projection: Projection) => [
       { header: 'Income', width: 12, align: 'right', value: (f) => formatAtoms(f.income_atoms) },
       { header: 'Card payments', width: 13, align: 'right', value: (f) => formatAtoms(f.card_payments_atoms) },
       { header: 'Budget', width: 10, align: 'right', value: (f) => formatAtoms(f.budget_atoms) },
+      { header: 'People', width: 11, align: 'right', value: (f) => formatAtoms(f.settlements_atoms) },
       { header: 'Fixed', width: 10, align: 'right', value: (f) => formatAtoms(f.fixed_atoms) },
       { header: 'Left', width: 13, align: 'right', value: (f) => formatAtoms(f.left_atoms), color: (f) => (BigInt(f.left_atoms) < 0n ? 'red' : 'green') },
     ],

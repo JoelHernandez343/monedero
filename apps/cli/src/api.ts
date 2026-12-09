@@ -10,7 +10,7 @@ import {
 
 export type {
   Account, Balance, Card, CardCycle, ChargeDueResult, Occurrence, PendingReport, CashReportRow, Category, DebtReportRow, Envelope, LedgerAccount, Party, ScheduleSummary,
-  Budget, BudgetMonth, Projection, Scenario, Spending, TransactionDetail, TransactionSummary,
+  Budget, BudgetMonth, Fortnight, PartyStatement, Projection, Scenario, Spending, TransactionDetail, TransactionSummary,
 } from '@monedero/contract';
 
 export class ApiError extends Error {
@@ -78,6 +78,9 @@ export const api = {
   projection: (asOf: string, until?: string, scenarios?: string) =>
     call('GET', `/reports/projection${query({ asOf, until, scenarios })}`, responses.projection),
   scenarios: () => call('GET', '/scenarios', responses.scenario.array()),
+  fortnights: (from: string, to: string) => call('GET', `/fortnights${query({ from, to })}`, responses.fortnight.array()),
+  partyStatement: (partyId: string, from: string, to: string) =>
+    call('GET', `/parties/${partyId}/statement${query({ from, to })}`, responses.partyStatement),
   createScenario: (body: CreateScenarioInput) => call('POST', '/scenarios', responses.scenarioCreated, body),
   acceptScenario: (id: string) => call('POST', `/scenarios/${id}/accept`, responses.scenarioUpdated, {}),
   archiveScenario: (id: string) => call('POST', `/scenarios/${id}/archive`, responses.scenarioUpdated, {}),

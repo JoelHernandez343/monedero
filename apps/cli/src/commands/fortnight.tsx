@@ -18,12 +18,19 @@ has a guided "Start a fortnight".`;
 
 /** Pending items, after creating this period's fixed charge occurrences. */
 /** What is pending, with the budget of the month the date is in, if there is one. */
-export type FortnightReport = PendingReport & { budget: BudgetMonth | undefined };
+export type FortnightReport = PendingReport & {
+  budget: BudgetMonth | undefined;
+  /** What you owe each person this fortnight, to pay in it. */
+  settlements: { party: string; atoms: string }[];
+};
 
 export async function pendingReport(date: string, days = 15): Promise<FortnightReport> {
   await api.syncSchedules(addDays(date, days));
   const [pending, projection] = await Promise.all([api.pending(date, days), api.projection(date)]);
-  return { ...pending, budget: projection.budgets.find((b) => b.month === date.slice(0, 7)) };
+  const settlements = (projection.fortnights[0]?.parties ?? [])
+    .filter((p) => BigInt(p.settle_atoms) > 0n)
+    .map((p) => ({ party: p.party, atoms: p.settle_atoms }));
+  return { ...pending, budget: projection.budgets.find((b) => b.month === date.slice(0, 7)), settlements };
 }
 
 /** The warnings as lines of text, shared with the interactive wizard. */
@@ -34,7 +41,8 @@ export function pendingLines(report: FortnightReport): string[] {
     : [];
   const toConfirm = report.to_confirm.map((o) => `Automatic charge ${o.concept} (due ${o.due_on}, ${formatAtoms(o.expected_atoms)}) is not confirmed yet`);
   const byHand = report.to_pay_by_hand.map((o) => `Fixed charge ${o.concept} (due ${o.due_on}, ${formatAtoms(o.expected_atoms)}) is not paid yet`);
-  return [...statements, ...toCharge, ...toConfirm, ...byHand, ...(report.budget ? budgetLines(report.budget) : [])];
+  const people = report.settlements.map((s) => `You owe ${s.party} ${formatAtoms(s.atoms)} this fortnight (settle ${s.party})`);
+  return [...statements, ...toCharge, ...toConfirm, ...byHand, ...people, ...(report.budget ? budgetLines(report.budget) : [])];
 }
 
 export const renderPending = (report: FortnightReport) => {
