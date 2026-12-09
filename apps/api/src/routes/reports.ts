@@ -1,10 +1,9 @@
-import { zValidator } from '@hono/zod-validator';
 import { requests, type responses } from '@monedero/contract';
 import { Hono } from 'hono';
 import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
 import { addDays } from '../dates.ts';
-import { type Body, money } from '../http.ts';
+import { type Body, money, validator } from '../http.ts';
 import { projection } from '../ledger/projection.ts';
 import { occurrenceBody, occurrenceQuery, toConfirm } from '../ledger/schedules.ts';
 
@@ -25,7 +24,7 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
   const app = new Hono();
 
   // Posted actual balance per ledger account (debit-positive), optionally as of a date.
-  app.get('/balances', zValidator('query', requests.balancesQuery), async (c) => {
+  app.get('/balances', validator('query', requests.balancesQuery), async (c) => {
     const { asOf } = c.req.valid('query');
     let query = db
       .selectFrom('ledger_entry as e')
@@ -45,7 +44,7 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
   });
 
   // Use case 7: spending by category for one month.
-  app.get('/spending', zValidator('query', requests.spendingQuery), async (c) => {
+  app.get('/spending', validator('query', requests.spendingQuery), async (c) => {
     const { month } = c.req.valid('query');
     const rows = await db
       .selectFrom('v_monthly_category_spending as s')
@@ -133,7 +132,7 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
   // What needs attention on a date: statements to pay before the next fortnight,
   // and scheduled charges due but not charged or paid. Read-only: recurring
   // occurrences appear once /schedules/sync (or charge-due) has created them.
-  app.get('/reports/pending', zValidator('query', requests.pendingQuery), async (c) => {
+  app.get('/reports/pending', validator('query', requests.pendingQuery), async (c) => {
     const { asOf, days } = c.req.valid('query');
     const until = addDays(asOf, days);
     const cycles = await db
@@ -166,7 +165,7 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
   });
 
   // What is coming: statements to pay, projected movements, and fortnights.
-  app.get('/reports/projection', zValidator('query', requests.projectionQuery), async (c) => {
+  app.get('/reports/projection', validator('query', requests.projectionQuery), async (c) => {
     const { asOf, until } = c.req.valid('query');
     const result = await projection(db, workspaceId, asOf, until);
     return c.json({
@@ -192,7 +191,7 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
   });
 
   // The workbook's debt sheet, computed from the ledger: one row per card cycle.
-  app.get('/reports/debt', zValidator('query', requests.debtReportQuery), async (c) => {
+  app.get('/reports/debt', validator('query', requests.debtReportQuery), async (c) => {
     const { from, to } = c.req.valid('query');
     let cyclesQuery = db
       .selectFrom('card_cycle as c')

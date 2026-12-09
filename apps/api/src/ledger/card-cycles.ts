@@ -77,6 +77,61 @@ export async function cycleFor(db: Database, workspaceId: string, accountId: str
   return winner.id;
 }
 
+/** The known cycles of a card that share a day with `startsOn..closesOn`, other than `except`. */
+async function overlapping(db: Database, workspaceId: string, accountId: string, dates: { startsOn: string; closesOn: string }, except?: string) {
+  return (await cyclesOf(db, workspaceId, accountId))
+    .filter((c) => c.id !== except && c.starts_on <= dates.closesOn && c.closes_on >= dates.startsOn);
+}
+
+function rejectOverlaps(dates: { startsOn: string; closesOn: string }, others: Cycle[]) {
+  if (others.length === 0) return;
+  const ranges = others.map((c) => `${c.starts_on}..${c.closes_on}`).join(', ');
+  throw new LedgerError('INVALID_CYCLE', `${dates.startsOn}..${dates.closesOn} overlaps other cycles of the card: ${ranges}`);
+}
+
+/**
+ * A cycle with its real dates, e.g. from a statement. Idempotent by card and
+ * closing date; a new one may not overlap the card's other cycles.
+ */
+export async function createCycle(
+  db: Database,
+  workspaceId: string,
+  input: { accountId: string; startsOn: string; closesOn: string; dueOn: string },
+): Promise<{ cycleId: string; created: boolean }> {
+  const card = await db
+    .selectFrom('financial_account')
+    .select('id')
+    .where('workspace_id', '=', workspaceId)
+    .where('id', '=', input.accountId)
+    .where('account_type', '=', 'CREDIT_CARD')
+    .executeTakeFirst();
+  if (!card) throw new LedgerError('UNKNOWN_ACCOUNT', `Unknown card ${input.accountId}`);
+
+  const existing = (await cyclesOf(db, workspaceId, input.accountId)).find((c) => c.closes_on === input.closesOn);
+  if (existing) return { cycleId: existing.id, created: false };
+  rejectOverlaps(input, await overlapping(db, workspaceId, input.accountId, input));
+
+  const inserted = await db
+    .insertInto('card_cycle')
+    .values({
+      id: uuidv7(),
+      workspace_id: workspaceId,
+      account_id: input.accountId,
+      starts_on: input.startsOn,
+      ends_on: input.closesOn,
+      closes_on: input.closesOn,
+      due_on: input.dueOn,
+    })
+    .onConflict((oc) => oc.columns(['account_id', 'closes_on']).doNothing())
+    .returning('id')
+    .executeTakeFirst();
+  if (inserted) return { cycleId: inserted.id, created: true };
+  // A concurrent request created it first.
+  const winner = (await cyclesOf(db, workspaceId, input.accountId)).find((c) => c.closes_on === input.closesOn);
+  if (!winner) throw new Error(`The cycle closing ${input.closesOn} vanished while it was created`);
+  return { cycleId: winner.id, created: false };
+}
+
 /** New dates for a cycle, e.g. from a statement. Cycles of a card may not overlap. */
 export async function updateCycle(
   db: Database,
@@ -98,12 +153,7 @@ export async function updateCycle(
   if (!(startsOn <= closesOn && closesOn <= dueOn)) {
     throw new LedgerError('INVALID_CYCLE', `A cycle needs startsOn ≤ closesOn ≤ dueOn (got ${startsOn}, ${closesOn}, ${dueOn})`);
   }
-  const overlapping = (await cyclesOf(db, workspaceId, current.account_id))
-    .filter((c) => c.id !== cycleId && c.starts_on <= closesOn && c.closes_on >= startsOn);
-  if (overlapping.length > 0) {
-    const ranges = overlapping.map((c) => `${c.starts_on}..${c.closes_on}`).join(', ');
-    throw new LedgerError('INVALID_CYCLE', `${startsOn}..${closesOn} overlaps other cycles of the card: ${ranges}`);
-  }
+  rejectOverlaps({ startsOn, closesOn }, await overlapping(db, workspaceId, current.account_id, { startsOn, closesOn }, cycleId));
 
   await db
     .updateTable('card_cycle')

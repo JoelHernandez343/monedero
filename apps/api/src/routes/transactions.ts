@@ -1,22 +1,21 @@
-import { zValidator } from '@hono/zod-validator';
 import { requests, type responses } from '@monedero/contract';
 import { Hono } from 'hono';
 import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
-import { type Body, money } from '../http.ts';
+import { type Body, money, validator } from '../http.ts';
 import { correctTransaction, editTransaction, reverseTransaction } from '../ledger/corrections.ts';
 import { postTransaction } from '../ledger/post-transaction.ts';
 
 export function transactionRoutes(db: Database, workspaceId: string): Hono {
   const app = new Hono();
 
-  app.post('/transactions', zValidator('json', requests.postTransaction), async (c) => {
+  app.post('/transactions', validator('json', requests.postTransaction), async (c) => {
     const result = await postTransaction(db, workspaceId, c.req.valid('json'));
     return c.json(result satisfies Body<typeof responses.transactionPosted>, result.created ? 201 : 200);
   });
 
   // Newest first; `amount_atoms` is the sum of the debit lines (the size of the movement).
-  app.get('/transactions', zValidator('query', requests.listTransactions), async (c) => {
+  app.get('/transactions', validator('query', requests.listTransactions), async (c) => {
     const { from, to, limit, offset, type, includeReversed } = c.req.valid('query');
     let query = db
       .selectFrom('financial_transaction as t')
@@ -42,26 +41,26 @@ export function transactionRoutes(db: Database, workspaceId: string): Hono {
     return c.json(rows.map((row) => ({ ...row, amount_atoms: money(row.amount_atoms) })) satisfies Body<typeof responses.transactionSummary>[]);
   });
 
-  app.get('/transactions/:id', async (c) => {
-    const detail = await transactionDetail(db, workspaceId, c.req.param('id'));
+  app.get('/transactions/:id', validator('param', requests.idParam), async (c) => {
+    const detail = await transactionDetail(db, workspaceId, c.req.valid('param').id);
     return detail ? c.json(detail satisfies Body<typeof responses.transactionDetail>) : c.json({ error: 'NOT_FOUND' }, 404);
   });
 
   // A mirror of the transaction on its own date; what it paid is pending again.
-  app.post('/transactions/:id/reverse', zValidator('json', requests.reverseTransaction), async (c) => {
-    const result = await reverseTransaction(db, workspaceId, c.req.param('id'), c.req.valid('json').description);
+  app.post('/transactions/:id/reverse', validator('param', requests.idParam), validator('json', requests.reverseTransaction), async (c) => {
+    const result = await reverseTransaction(db, workspaceId, c.req.valid('param').id, c.req.valid('json').description);
     return c.json(result satisfies Body<typeof responses.transactionPosted>, result.created ? 201 : 200);
   });
 
   // Description, note, merchant, a line's category, or the statement a payment applies to.
-  app.patch('/transactions/:id', zValidator('json', requests.editTransaction), async (c) => {
-    await editTransaction(db, workspaceId, c.req.param('id'), c.req.valid('json'));
-    return c.json((await transactionDetail(db, workspaceId, c.req.param('id')))! satisfies Body<typeof responses.transactionDetail>);
+  app.patch('/transactions/:id', validator('param', requests.idParam), validator('json', requests.editTransaction), async (c) => {
+    await editTransaction(db, workspaceId, c.req.valid('param').id, c.req.valid('json'));
+    return c.json((await transactionDetail(db, workspaceId, c.req.valid('param').id))! satisfies Body<typeof responses.transactionDetail>);
   });
 
   // Reverses the transaction, then records its corrected version (checked first).
-  app.post('/transactions/:id/correct', zValidator('json', requests.correctTransaction), async (c) => {
-    const result = await correctTransaction(db, workspaceId, c.req.param('id'), c.req.valid('json').transaction);
+  app.post('/transactions/:id/correct', validator('param', requests.idParam), validator('json', requests.correctTransaction), async (c) => {
+    const result = await correctTransaction(db, workspaceId, c.req.valid('param').id, c.req.valid('json').transaction);
     return c.json(result satisfies Body<typeof responses.transactionCorrected>, result.created ? 201 : 200);
   });
 

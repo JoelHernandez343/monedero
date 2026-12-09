@@ -115,6 +115,8 @@ create table account_alias (
   alias text not null,
   source_system text not null,
   primary key (account_id, alias, source_system),
+  -- An alias names one account: importers find a card by it.
+  unique (workspace_id, source_system, alias),
   foreign key (workspace_id, account_id)
     references financial_account (workspace_id, id)
 );

@@ -22,7 +22,28 @@ const ERROR_STATUS: Record<LedgerErrorCode, 404 | 409 | 422> = {
   INVALID_EDIT: 422,
   UNKNOWN_SCHEDULE: 404,
   UNKNOWN_OCCURRENCE: 404,
+  DUPLICATE_ALIAS: 409,
 };
+
+/**
+ * A database rule the API did not check first is still the client's mistake, not
+ * a server failure: unique, reference, and check violations, and malformed values.
+ */
+const DATABASE_ERRORS: Record<string, { status: 400 | 409 | 422; error: string; message: string }> = {
+  '23505': { status: 409, error: 'CONFLICT', message: 'It conflicts with something already recorded' },
+  '23503': { status: 422, error: 'UNKNOWN_REFERENCE', message: 'It refers to something that does not exist' },
+  '23514': { status: 422, error: 'INVALID', message: 'It breaks a rule of the ledger' },
+  '23502': { status: 422, error: 'INVALID', message: 'A required value is missing' },
+  '22P02': { status: 400, error: 'INVALID_REQUEST', message: 'A value is malformed' },
+  '22003': { status: 400, error: 'INVALID_REQUEST', message: 'A number is out of range' },
+  '22007': { status: 400, error: 'INVALID_REQUEST', message: 'A date is malformed' },
+  '22008': { status: 400, error: 'INVALID_REQUEST', message: 'A date is out of range' },
+};
+
+const databaseError = (error: unknown) =>
+  typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+    ? DATABASE_ERRORS[error.code]
+    : undefined;
 
 export function createApp(db: Database, workspaceId: string): Hono {
   const app = new Hono();
@@ -31,6 +52,8 @@ export function createApp(db: Database, workspaceId: string): Hono {
     if (error instanceof LedgerError) {
       return c.json({ error: error.code, message: error.message }, ERROR_STATUS[error.code]);
     }
+    const known = databaseError(error);
+    if (known) return c.json({ error: known.error, message: known.message }, known.status);
     console.error(error);
     return c.json({ error: 'INTERNAL', message: 'Unexpected error' }, 500);
   });

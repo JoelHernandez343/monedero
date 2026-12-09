@@ -1,11 +1,11 @@
-import { zValidator } from '@hono/zod-validator';
 import { requests, type responses } from '@monedero/contract';
 import { Hono } from 'hono';
 import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
-import { type Body, money, slug } from '../http.ts';
+import { type Body, money, slug, validator } from '../http.ts';
 import { uuidv7 } from '../ids.ts';
-import { updateCycle } from '../ledger/card-cycles.ts';
+import { createCycle, updateCycle } from '../ledger/card-cycles.ts';
+import { LedgerError } from '../ledger/errors.ts';
 
 /** Accounts, ledger accounts, categories, and card cycles. */
 export function catalogRoutes(db: Database, workspaceId: string): Hono {
@@ -58,7 +58,7 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
   });
 
   // Creates a credit card and its liability ledger account. Idempotent by name.
-  app.post('/accounts', zValidator('json', requests.createCard), async (c) => {
+  app.post('/accounts', validator('json', requests.createCard), async (c) => {
     const input = c.req.valid('json');
     const existing = await findCard(db, workspaceId, input.name, input.aliases);
     if (existing) return c.json({ ...existing, created: false } satisfies Body<typeof responses.cardCreated>, 200);
@@ -106,43 +106,20 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
   });
 
   // Creates a card cycle. Idempotent by card and closing date.
-  app.post('/card-cycles', zValidator('json', requests.createCycle), async (c) => {
-    const input = c.req.valid('json');
-    const inserted = await db
-      .insertInto('card_cycle')
-      .values({
-        id: uuidv7(),
-        workspace_id: workspaceId,
-        account_id: input.accountId,
-        starts_on: input.startsOn,
-        ends_on: input.closesOn,
-        closes_on: input.closesOn,
-        due_on: input.dueOn,
-      })
-      .onConflict((oc) => oc.columns(['account_id', 'closes_on']).doNothing())
-      .returning('id')
-      .executeTakeFirst();
-    if (inserted) return c.json({ cycleId: inserted.id, created: true } satisfies Body<typeof responses.cycleCreated>, 201);
-
-    const existing = await db
-      .selectFrom('card_cycle')
-      .select('id')
-      .where('workspace_id', '=', workspaceId)
-      .where('account_id', '=', input.accountId)
-      .where('closes_on', '=', input.closesOn)
-      .executeTakeFirstOrThrow();
-    return c.json({ cycleId: existing.id, created: false } satisfies Body<typeof responses.cycleCreated>, 200);
+  app.post('/card-cycles', validator('json', requests.createCycle), async (c) => {
+    const result = await createCycle(db, workspaceId, c.req.valid('json'));
+    return c.json(result satisfies Body<typeof responses.cycleCreated>, result.created ? 201 : 200);
   });
 
-  app.get('/accounts/:id', async (c) => {
-    const card = await cardDetail(db, workspaceId, c.req.param('id'));
+  app.get('/accounts/:id', validator('param', requests.idParam), async (c) => {
+    const card = await cardDetail(db, workspaceId, c.req.valid('param').id);
     return card ? c.json(card satisfies Body<typeof responses.card>) : c.json({ error: 'NOT_FOUND', message: 'Unknown card' }, 404);
   });
 
   // Changes a card's terms, name, status, or aliases. Closing day and payment
   // window only shape the cycles created from now on; existing cycles keep theirs.
-  app.patch('/accounts/:id', zValidator('json', requests.updateCard), async (c) => {
-    const id = c.req.param('id');
+  app.patch('/accounts/:id', validator('param', requests.idParam), validator('json', requests.updateCard), async (c) => {
+    const id = c.req.valid('param').id;
     const input = c.req.valid('json');
     const current = await cardDetail(db, workspaceId, id);
     if (!current) return c.json({ error: 'NOT_FOUND', message: 'Unknown card' }, 404);
@@ -164,6 +141,12 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
           .where('account_id', '=', id).where('alias', '=', a.alias).where('source_system', '=', a.sourceSystem).execute();
       }
       if (input.addAliases.length > 0) {
+        const taken = await trx.selectFrom('account_alias').select(['alias', 'source_system'])
+          .where('workspace_id', '=', workspaceId)
+          .where('account_id', '<>', id)
+          .where((eb) => eb.or(input.addAliases.map((a) => eb.and([eb('alias', '=', a.alias), eb('source_system', '=', a.sourceSystem)]))))
+          .executeTakeFirst();
+        if (taken) throw new LedgerError('DUPLICATE_ALIAS', `Another card already goes by "${taken.alias}" in ${taken.source_system}`);
         await trx.insertInto('account_alias')
           .values(input.addAliases.map((a) => ({ workspace_id: workspaceId, account_id: id, alias: a.alias, source_system: a.sourceSystem })))
           .onConflict((oc) => oc.doNothing())
@@ -174,13 +157,13 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
   });
 
   // New dates for a cycle, e.g. once the statement shows the real closing date.
-  app.patch('/card-cycles/:id', zValidator('json', requests.updateCycle), async (c) => {
-    const updated = await updateCycle(db, workspaceId, c.req.param('id'), c.req.valid('json'));
+  app.patch('/card-cycles/:id', validator('param', requests.idParam), validator('json', requests.updateCycle), async (c) => {
+    const updated = await updateCycle(db, workspaceId, c.req.valid('param').id, c.req.valid('json'));
     return c.json(updated satisfies Body<typeof responses.cycleUpdated>);
   });
 
   // Use case 1: what is pending on each billing cycle of a card.
-  app.get('/cards/:accountId/cycles', async (c) => {
+  app.get('/cards/:accountId/cycles', validator('param', requests.cardParam), async (c) => {
     const rows = await db
       .selectFrom('card_cycle as c')
       .leftJoin('ledger_entry as e', (join) =>
@@ -194,7 +177,7 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
         sql<bigint>`coalesce(sum(${eb.ref('e.amount_atoms')}), 0)::bigint`.as('net_atoms'),
       ])
       .where('c.workspace_id', '=', workspaceId)
-      .where('c.account_id', '=', c.req.param('accountId'))
+      .where('c.account_id', '=', c.req.valid('param').accountId)
       .groupBy(['c.id', 'c.starts_on', 'c.closes_on', 'c.due_on'])
       .orderBy('c.closes_on')
       .execute();

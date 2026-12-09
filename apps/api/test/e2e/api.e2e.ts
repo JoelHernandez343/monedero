@@ -744,3 +744,51 @@ describe('cancelling an MSI purchase', () => {
     assert.equal(settled.status, 422);
   });
 });
+
+describe('bad requests', () => {
+  const rejected = async (method: string, path: string, body: unknown, status: number, error: string) => {
+    const response = await request(method, path, body);
+    assert.deepEqual([response.status, response.body.error], [status, error], JSON.stringify(response.body));
+    responses.apiError.parse(response.body);
+    return response.body.message as string;
+  };
+
+  test('answer 400 with the fields that are wrong, in the shape of every other error', async () => {
+    assert.match(await rejected('GET', '/spending?month=2026-13', undefined, 400, 'INVALID_REQUEST'), /month/);
+    assert.match(await rejected('GET', '/transactions/not-a-uuid', undefined, 400, 'INVALID_REQUEST'), /id/);
+    await rejected('POST', '/transactions/not-a-uuid/reverse', {}, 400, 'INVALID_REQUEST');
+    await rejected('GET', '/cards/not-a-uuid/cycles', undefined, 400, 'INVALID_REQUEST');
+    await rejected('POST', '/transactions', {
+      type: 'PURCHASE', effectiveDate: '2027-01-01', description: 'Too much', idempotencyKey: 'e2e:too-much',
+      entries: [{ ledgerAccountId: ACCOUNT.expense, amountAtoms: '99999999999999999999' }, { ledgerAccountId: ACCOUNT.card, amountAtoms: '-99999999999999999999' }],
+    }, 400, 'INVALID_REQUEST');
+  });
+
+  test('reject a cycle with its dates out of order, of an unknown card, or overlapping another', async () => {
+    await rejected('POST', '/card-cycles', { accountId: CARD_ACCOUNT, startsOn: '2028-02-10', closesOn: '2028-02-05', dueOn: '2028-02-25' }, 400, 'INVALID_REQUEST');
+    await rejected('POST', '/card-cycles', { accountId: ACCOUNT.expense, startsOn: '2028-01-06', closesOn: '2028-02-05', dueOn: '2028-02-25' }, 422, 'UNKNOWN_ACCOUNT');
+    assert.match(await rejected('POST', '/card-cycles', { accountId: CARD_ACCOUNT, startsOn: '2026-11-10', closesOn: '2026-11-12', dueOn: '2026-12-02' }, 422, 'INVALID_CYCLE'), /overlaps/);
+  });
+
+  test('reject a schedule that ends before it starts, splits into empty installments, or shares without saying how much', async () => {
+    const schedule = (key: string, over: object) => ({
+      type: 'RECURRING', idempotencyKey: key, accountId: CARD_ACCOUNT, concept: 'Bad', status: 'ACTIVE', startsOn: '2028-01-01',
+      recurring: { direction: 'OUTFLOW', expectedAtoms: mxn(100), cadence: 'MONTHLY' }, ...over,
+    });
+    await rejected('POST', '/schedules', schedule('e2e:bad-end', { endsOn: '2027-12-01' }), 400, 'INVALID_REQUEST');
+    await rejected('POST', '/schedules', schedule('e2e:bad-share', {
+      recurring: { direction: 'OUTFLOW', expectedAtoms: mxn(100), cadence: 'MONTHLY', sharedWithPartyId: '00000000-0000-7000-8000-000000000102' },
+    }), 400, 'INVALID_REQUEST');
+    await rejected('POST', '/schedules', schedule('e2e:bad-msi', {
+      type: 'INSTALLMENT', recurring: undefined, installment: { totalAtoms: '2', installmentCount: 3 },
+    }), 400, 'INVALID_REQUEST');
+  });
+
+  test('reject an alias another card already goes by', async () => {
+    const card = (name: string, aliases: { alias: string; sourceSystem: string }[]) =>
+      request('POST', '/accounts', { name, type: 'CREDIT_CARD', closingDay: 1, paymentWindowDays: 20, aliases });
+    await card('Alias One', [{ alias: 'the one', sourceSystem: 'bank' }]);
+    const other = await card('Alias Two', []);
+    assert.match(await rejected('PATCH', `/accounts/${other.body.financialAccountId}`, { addAliases: [{ alias: 'the one', sourceSystem: 'bank' }] }, 409, 'DUPLICATE_ALIAS'), /the one/);
+  });
+});

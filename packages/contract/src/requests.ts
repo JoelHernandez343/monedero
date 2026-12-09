@@ -30,12 +30,18 @@ export const updateCard = z
   })
   .refine((c) => Object.values(c).some((value) => (Array.isArray(value) ? value.length > 0 : value !== undefined)), 'Send at least one change');
 
-export const createCycle = z.object({
-  accountId: id,
-  startsOn: isoDate,
-  closesOn: isoDate,
-  dueOn: isoDate,
-});
+/** A resource named in the path, e.g. /transactions/:id. */
+export const idParam = z.object({ id });
+export const cardParam = z.object({ accountId: id });
+
+export const createCycle = z
+  .object({
+    accountId: id,
+    startsOn: isoDate,
+    closesOn: isoDate,
+    dueOn: isoDate,
+  })
+  .refine((c) => c.startsOn <= c.closesOn && c.closesOn <= c.dueOn, 'A cycle needs startsOn ≤ closesOn ≤ dueOn');
 
 export const updateCycle = z
   .object({ startsOn: isoDate.optional(), closesOn: isoDate.optional(), dueOn: isoDate.optional() })
@@ -101,8 +107,12 @@ export const reverseTransaction = z.object({ description: z.string().min(1).opti
 /** Reverses a transaction and records its corrected version (a full new transaction). */
 export const correctTransaction = z.object({ transaction: postTransaction });
 
+/** The largest smallint and integer of PostgreSQL, for counts and sequence numbers. */
+const SMALLINT = 32_767;
+const INTEGER = 2_147_483_647;
+
 export const occurrence = z.object({
-  sequenceNo: z.number().int().positive(),
+  sequenceNo: z.number().int().positive().max(INTEGER),
   dueOn: isoDate,
   expectedAtoms: positiveAtoms,
   state: z.enum(['SCHEDULED', 'SKIPPED', 'CANCELLED']).default('SCHEDULED'),
@@ -118,7 +128,7 @@ export const createSchedule = z.object({
   endsOn: isoDate.optional(),
   installment: z.object({
     totalAtoms: positiveAtoms,
-    installmentCount: z.number().int().positive(),
+    installmentCount: z.number().int().positive().max(SMALLINT),
     roundingMode: z.enum(['HALF_EVEN', 'HALF_UP', 'LAST_ABSORBS']).default('LAST_ABSORBS'),
   }).optional(),
   recurring: z.object({
@@ -128,8 +138,8 @@ export const createSchedule = z.object({
     expectedDay: z.number().int().min(1).max(31).optional(),
     autoPay: z.boolean().default(false),
     sharedWithPartyId: id.optional(),
-    shareNumerator: z.number().int().positive().optional(),
-    shareDenominator: z.number().int().positive().optional(),
+    shareNumerator: z.number().int().positive().max(SMALLINT).optional(),
+    shareDenominator: z.number().int().positive().max(SMALLINT).optional(),
   }).optional(),
   /**
    * Leave empty to let the API schedule them: an installment plan's first
@@ -137,7 +147,18 @@ export const createSchedule = z.object({
    * card cycle; a recurring rule's occurrences as time passes (see /schedules/sync).
    */
   occurrences: z.array(occurrence).default([]),
-});
+})
+  .refine((s) => s.endsOn === undefined || s.endsOn >= s.startsOn, { message: 'endsOn must not be before startsOn', path: ['endsOn'] })
+  .refine((s) => !s.installment || s.installment.totalAtoms >= BigInt(s.installment.installmentCount),
+    { message: 'Each installment needs at least one atom', path: ['installment', 'totalAtoms'] })
+  .refine((s) => {
+    const share = [s.recurring?.sharedWithPartyId, s.recurring?.shareNumerator, s.recurring?.shareDenominator];
+    return share.every((value) => value === undefined) || share.every((value) => value !== undefined);
+  }, { message: 'A share needs sharedWithPartyId, shareNumerator, and shareDenominator', path: ['recurring'] })
+  .refine((s) => (s.recurring?.shareNumerator ?? 0) <= (s.recurring?.shareDenominator ?? 0),
+    { message: 'shareNumerator cannot exceed shareDenominator', path: ['recurring', 'shareNumerator'] })
+  .refine((s) => new Set(s.occurrences.map((o) => o.sequenceNo)).size === s.occurrences.length,
+    { message: 'Each occurrence needs its own sequenceNo', path: ['occurrences'] });
 
 /**
  * The bank cancelled an MSI purchase. KEEP_INSTALLMENTS: it refunded the purchase
