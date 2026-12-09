@@ -5,12 +5,12 @@
 // The CLI never touches the database.
 import {
   type CreateCardInput, type CreateCycleInput, type PostTransactionInput, responses,
-  type CancelPurchaseInput, type ConfirmOccurrenceInput, type CorrectTransactionInput, type CreateScheduleInput as ScheduleInput, type EditTransactionInput, type UpdateCardInput, type UpdateCycleInput,
+  type CancelPurchaseInput, type ConfirmOccurrenceInput, type SetBudgetInput, type CorrectTransactionInput, type CreateScheduleInput as ScheduleInput, type EditTransactionInput, type UpdateCardInput, type UpdateCycleInput,
 } from '@monedero/contract';
 
 export type {
   Account, Balance, Card, CardCycle, ChargeDueResult, Occurrence, PendingReport, CashReportRow, Category, DebtReportRow, Envelope, LedgerAccount, Party, ScheduleSummary,
-  Projection, Spending, TransactionDetail, TransactionSummary,
+  Budget, BudgetMonth, Projection, Spending, TransactionDetail, TransactionSummary,
 } from '@monedero/contract';
 
 export class ApiError extends Error {
@@ -71,6 +71,9 @@ export const api = {
   spending: (month: string) => call('GET', `/spending${query({ month })}`, responses.spending.array()),
   cashReport: () => call('GET', '/reports/cash', responses.cashReportRow.array()),
   pending: (asOf: string, days?: number) => call('GET', `/reports/pending${query({ asOf, days })}`, responses.pendingReport),
+  budgets: () => call('GET', '/budgets', responses.budget.array()),
+  setBudget: (body: SetBudgetInput) => call('POST', '/budgets', responses.budgetSet, body),
+  budgetReport: (from: string, to: string) => call('GET', `/reports/budget${query({ from, to })}`, responses.budgetMonth.array()),
   projection: (asOf: string, until?: string) => call('GET', `/reports/projection${query({ asOf, until })}`, responses.projection),
   debtReport: () => call('GET', '/reports/debt', responses.debtReportRow.array()),
 

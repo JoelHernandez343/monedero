@@ -4,6 +4,7 @@ import { today } from '../dates.ts';
 import { formatAtoms } from '../money.ts';
 import { emit } from '../output.ts';
 import { renderTable } from '../ui/table.tsx';
+import { renderBudget } from './budget.tsx';
 
 const usage = `Usage: monedero projection [--date YYYY-MM-DD] [--until YYYY-MM-DD] [--json]
 
@@ -11,7 +12,8 @@ What is coming from a date (default: today) until the statement of the last MSI
 installment is due (or --until): every statement still to pay, with what is
 recorded plus the MSI installments and fixed charges that will land on it, and
 every fortnight, from the salary that starts it to what is left after paying the
-statements due right after it. Expected salaries come from income expect.`;
+statements due right after it. Expected salaries come from income expect; what is
+left of each month's budget (budget set) is paid with the month's last statement.`;
 
 type Statement = Projection['cycles'][number];
 type Fortnight = Projection['fortnights'][number];
@@ -31,6 +33,7 @@ export const renderProjection = (projection: Projection) => [
       { header: 'Opening', width: 13, align: 'right', value: (f) => formatAtoms(f.opening_atoms) },
       { header: 'Income', width: 12, align: 'right', value: (f) => formatAtoms(f.income_atoms) },
       { header: 'Card payments', width: 13, align: 'right', value: (f) => formatAtoms(f.card_payments_atoms) },
+      { header: 'Budget', width: 10, align: 'right', value: (f) => formatAtoms(f.budget_atoms) },
       { header: 'Fixed', width: 10, align: 'right', value: (f) => formatAtoms(f.fixed_atoms) },
       { header: 'Left', width: 13, align: 'right', value: (f) => formatAtoms(f.left_atoms), color: (f) => (BigInt(f.left_atoms) < 0n ? 'red' : 'green') },
     ],
@@ -52,6 +55,8 @@ export const renderProjection = (projection: Projection) => [
   }),
   '  * a cycle that does not exist yet, estimated from the card\'s closing day',
   '',
+  ...(projection.budgets.length > 0 ? [renderBudget(projection.budgets),
+    '  Projected: each month\'s total adds what is still to come, and what is left of the budget.', ''] : []),
 ].join('\n');
 
 export const projection: Command = {

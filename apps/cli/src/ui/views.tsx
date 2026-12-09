@@ -134,10 +134,13 @@ function ProjectedFortnight({ fortnight: f, projection, position }: { fortnight:
         {f.card_payments.length === 0 && <Text dimColor>  None</Text>}
         {f.card_payments.map((p) => line(`${p.card} (due ${p.due_on})`, `-${p.atoms}`, 'yellow'))}
         {BigInt(f.fixed_atoms) > 0n && line('Fixed charges from cash', `-${f.fixed_atoms}`, 'yellow')}
+        {f.budget.map((b) => line(`Budget left for ${b.month}`, `-${b.atoms}`, 'yellow'))}
       </Box>
       <Box flexDirection="column" marginTop={1}>
         {line('Left at the end', f.left_atoms, left < 0n ? 'red' : 'cyan')}
-        <Text dimColor>  Before day-to-day spending: only salaries, MSI, and fixed charges are projected</Text>
+        <Text dimColor>{projection.budgets.length > 0
+          ? '  With what is left of each month\'s budget, paid with its last statement'
+          : '  Before day-to-day spending: set a budget (monedero budget set) to project it'}</Text>
       </Box>
     </Box>
   );

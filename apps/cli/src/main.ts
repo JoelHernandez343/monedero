@@ -25,6 +25,7 @@ Usage:
   monedero adjustment add          A gain (e.g. a yield) or a loss that is not spending
   monedero fortnight status        What is pending when a fortnight starts
   monedero projection              Statements and fortnights to come, until the last MSI
+  monedero budget                  Discretionary spending and totals by month; budget set changes it
   monedero migrate <step>          Spreadsheet migration: import, compare, export
 
   monedero <command> --help        Options of a command
@@ -53,6 +54,7 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
   adjustment: async () => (await import('./commands/adjustment.ts')).adjustment,
   fortnight: async () => (await import('./commands/fortnight.tsx')).fortnight,
   projection: async () => (await import('./commands/projection.tsx')).projection,
+  budget: async () => (await import('./commands/budget.tsx')).budget,
   fixed: async () => (await import('./commands/msi.ts')).fixed,
   migrate: async () => (await import('./commands/migrate/index.ts')).migrate,
 };
