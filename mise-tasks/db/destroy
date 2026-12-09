@@ -1,7 +1,19 @@
 #!/usr/bin/env bash
-#MISE description="Remove the PostgreSQL container and its data volume"
-set -uo pipefail
+#MISE description="Remove the PostgreSQL container and its data volume (asks for --force)"
+#USAGE flag "--force" help="Really delete the volume and every recorded transaction"
+set -euo pipefail
 
-podman rm -f monedero-db >/dev/null 2>&1 || true
-podman volume rm monedero-pgdata >/dev/null 2>&1 || true
+if [ "${usage_force:-false}" != "true" ]; then
+  echo "This deletes the container monedero-db and the volume monedero-pgdata, with every" >&2
+  echo "database in it. It cannot be undone: back up with 'mise run db:backup', then run" >&2
+  echo "'mise run db:destroy --force'." >&2
+  exit 1
+fi
+
+if podman container exists monedero-db; then
+  podman rm -f monedero-db > /dev/null
+fi
+if podman volume exists monedero-pgdata; then
+  podman volume rm monedero-pgdata > /dev/null
+fi
 echo "Container and volume removed"

@@ -7,7 +7,15 @@ set -euo pipefail
 dir="${MONEDERO_OUTPUT_DIR:-out}/backups"
 mkdir -p "$dir"
 file="$dir/monedero-$(date +%Y%m%d-%H%M%S).dump"
+partial="$file.partial"
+inside=/tmp/monedero-backup.dump
+# A failed or interrupted backup never leaves a file that looks complete.
+trap 'rm -f "$partial"; podman exec monedero-db rm -f "$inside" > /dev/null 2>&1 || true' EXIT
 
 # Custom format (-Fc): compressed, and restorable table by table with pg_restore.
-podman exec monedero-db pg_dump -U monedero -d monedero -Fc > "$file"
+podman exec monedero-db pg_dump -U monedero -d monedero -Fc -f "$inside"
+# Only a dump pg_restore can read counts as a backup.
+podman exec monedero-db pg_restore --list "$inside" > /dev/null
+podman cp "monedero-db:$inside" "$partial"
+mv "$partial" "$file"
 echo "Backup written to $file"

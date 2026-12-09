@@ -3,8 +3,10 @@
 set -euo pipefail
 
 # The API and the packages it imports run unchanged on Node (the Lambda
-# runtime), so they may not use the Bun global or import from "bun".
-if grep -rnE '\bBun\.|from "bun' apps/api/src packages/*/src; then
+# runtime), so they may not use the Bun global or import "bun" or "bun:*", with
+# either quote. Comments may mention Bun.
+pattern="\\bBun\\.|globalThis\\.Bun\\b|(from|import|require)[[:space:]]*\\(?[[:space:]]*['\"]bun(:[a-z]+)?['\"]"
+if grep -rnE "$pattern" apps/api/src packages/*/src | grep -vE ':[0-9]+:[[:space:]]*(//|\*)'; then
   echo "Bun-only APIs found: the API and shared packages must run on Node" >&2
   exit 1
 fi

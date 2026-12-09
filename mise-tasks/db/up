@@ -16,5 +16,13 @@ else
   podman start monedero-db >/dev/null
 fi
 
-until podman exec monedero-db pg_isready -U monedero -d monedero -q; do sleep 1; done
-echo "PostgreSQL ready on localhost:5432"
+# A minute is plenty, even on a cold VM; past it, something else is wrong.
+for _ in $(seq 60); do
+  if podman exec monedero-db pg_isready -U monedero -d monedero -q; then
+    echo "PostgreSQL ready on localhost:5432"
+    exit 0
+  fi
+  sleep 1
+done
+echo "PostgreSQL did not start within 60 seconds; see 'podman logs monedero-db'" >&2
+exit 1

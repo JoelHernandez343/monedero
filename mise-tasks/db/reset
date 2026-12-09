@@ -6,6 +6,11 @@ set -euo pipefail
 
 # Target database: `monedero` holds your data; the e2e tests use `monedero_test`.
 db="${MONEDERO_DB:-monedero}"
+# The name goes into SQL and shell commands: only plain identifiers.
+if ! [[ "$db" =~ ^[a-z_][a-z0-9_]*$ ]]; then
+  echo "MONEDERO_DB must be a plain database name (a-z, 0-9, _), got '$db'" >&2
+  exit 1
+fi
 
 # psql inside the container; statements run in autocommit mode, one per
 # transaction, as Aurora DSQL requires for DDL.
@@ -18,20 +23,25 @@ if [ "$exists" != "1" ]; then
   podman exec monedero-db createdb -U monedero "$db"
 fi
 
-# Protect real data: never wipe recorded transactions by accident.
-if [ "${usage_force:-false}" != "true" ] && [ "${MONEDERO_DB_FORCE:-}" != "1" ]; then
-  count=$(psql -tAc 'select count(*) from financial_transaction' 2>/dev/null || echo 0)
-  if [ "$count" != "0" ]; then
+# Protect real data: never wipe recorded transactions by accident, and back up
+# your own database before a forced wipe (the e2e database is disposable).
+count=$(psql -tAc 'select count(*) from financial_transaction' 2>/dev/null || echo 0)
+if [ "$count" != "0" ]; then
+  if [ "${usage_force:-false}" != "true" ] && [ "${MONEDERO_DB_FORCE:-}" != "1" ]; then
     echo "Database '$db' has $count transactions. Back it up with 'mise run db:backup'," >&2
     echo "then run 'mise run db:reset --force' to wipe it." >&2
     exit 1
   fi
+  if [ "$db" = "monedero" ]; then
+    echo "Backing up '$db' ($count transactions) before wiping it"
+    "$(dirname "$0")/backup"
+  fi
 fi
 
-psql -c 'set client_min_messages = warning; drop schema public cascade; create schema public;'
+psql -c 'set client_min_messages = warning; drop schema if exists public cascade; create schema public;'
 psql < db/schema.sql
 # db/indexes.sql uses DSQL syntax; PostgreSQL does not know the ASYNC keyword.
-sed 's/INDEX ASYNC/INDEX/' db/indexes.sql | psql
+perl -pe 's/\bINDEX\s+ASYNC\b/INDEX/gi' db/indexes.sql | psql
 psql < db/views.sql
 psql < db/seed.sql
 # Your own parties, accounts, and categories (not in git). Empty
@@ -41,8 +51,11 @@ if [ -n "$data_seed" ] && [ -f "$data_seed" ]; then
   psql < "$data_seed"
   echo "Loaded personal seed $data_seed"
 fi
-# Extra SQL files to load after the seed, e.g. db/fixtures/e2e.sql for tests.
-for fixture in ${MONEDERO_DB_FIXTURES:-}; do
+# Extra SQL files to load after the seed, separated by spaces, e.g.
+# db/fixtures/e2e.sql for tests. Split on spaces only, never expanded as globs.
+read -r -a fixtures <<< "${MONEDERO_DB_FIXTURES:-}"
+for fixture in "${fixtures[@]}"; do
+  [ -f "$fixture" ] || { echo "No such fixture: $fixture" >&2; exit 1; }
   psql < "$fixture"
 done
 
