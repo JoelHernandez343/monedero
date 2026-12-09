@@ -631,3 +631,55 @@ describe('ledger rules', () => {
     assert.equal(body.error, 'ACCOUNT_NOT_POSTABLE');
   });
 });
+
+describe('projection', () => {
+  const projectionOn = async (asOf: string) => {
+    const { status, body } = await request('GET', `/reports/projection?asOf=${asOf}&until=2027-08-31`);
+    assert.equal(status, 200);
+    return responses.projection.parse(body);
+  };
+
+  test('projects pending fixed charges onto the cycles they will land on, and fortnights from expected salaries', async () => {
+    for (const [key, day] of [['e2e:salary-15', 15], ['e2e:salary-31', 31]] as const) {
+      const created = await request('POST', '/schedules', {
+        type: 'RECURRING', idempotencyKey: key, accountId: DEBIT_ACCOUNT, concept: 'Salary', status: 'ACTIVE', startsOn: '2027-07-01',
+        recurring: { direction: 'INFLOW', expectedAtoms: mxn(10_000), cadence: 'MONTHLY', expectedDay: day },
+      });
+      assert.equal(created.status, 201);
+    }
+    const body = await projectionOn('2027-07-01');
+
+    // Power (April to June, never paid) and Music (May and June, never confirmed) are
+    // still pending: they happen now, in the cycle closing July 5, with July's Power.
+    const july = body.cycles.find((c) => c.closes_on === '2027-07-05');
+    assert.equal(july?.fixed_atoms, mxn(2_400));
+    assert.equal(BigInt(july?.total_atoms ?? 0), BigInt(july?.recorded_atoms ?? 0) + BigInt(mxn(2_400)));
+    // July's Music and August's Power land on the next one, which does not exist yet.
+    const august = body.cycles.find((c) => c.closes_on === '2027-08-05');
+    assert.deepEqual([august?.cycle_id, august?.fixed_atoms, august?.total_atoms], [null, mxn(700), mxn(700)]);
+
+    // The current fortnight started with the last salary received; each expected one starts another.
+    assert.deepEqual(body.fortnights.map((f) => [f.starts_on, f.ends_on, f.projected]), [
+      ['2026-11-15', '2027-07-14', false], ['2027-07-15', '2027-07-30', true], ['2027-07-31', '2027-08-14', true],
+      ['2027-08-15', '2027-08-30', true], ['2027-08-31', '2027-08-31', true],
+    ]);
+    // Each statement is paid in the fortnight holding the day before it is due.
+    const paidIn = (closesOn: string) => body.fortnights.find((f) => f.card_payments.some((p) => p.closes_on === closesOn))?.starts_on;
+    assert.deepEqual([paidIn('2027-07-05'), paidIn('2027-08-05')], ['2027-07-15', '2027-08-15']);
+    body.fortnights.forEach((f, i) => {
+      assert.equal(BigInt(f.left_atoms), BigInt(f.opening_atoms) + BigInt(f.income_atoms) - BigInt(f.card_payments_atoms) - BigInt(f.fixed_atoms));
+      if (i > 0) assert.equal(f.opening_atoms, body.fortnights[i - 1]?.left_atoms);
+    });
+    assert.deepEqual(body.fortnights.slice(1).map((f) => f.income_atoms), [mxn(10_000), mxn(10_000), mxn(10_000), mxn(10_000)]);
+  });
+
+  test('does not expect a salary already received, even a day early', async () => {
+    assert.equal((await post({
+      type: 'INCOME', effectiveDate: '2027-07-14', description: 'Quincena', idempotencyKey: 'e2e:salary-july',
+      entries: [{ ledgerAccountId: ACCOUNT.available, amountAtoms: mxn(10_500) }, { ledgerAccountId: ACCOUNT.salary, amountAtoms: mxn(-10_500) }],
+    })).status, 201);
+    const body = await projectionOn('2027-07-14');
+    assert.deepEqual(body.fortnights.map((f) => f.starts_on), ['2027-07-14', '2027-07-31', '2027-08-15', '2027-08-31']);
+    assert.equal(body.fortnights[0]?.income_atoms, '0');
+  });
+});

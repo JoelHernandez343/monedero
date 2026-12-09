@@ -228,6 +228,59 @@ export const debtReportRow = z.object({
   pending: atomsText,
 });
 
+/**
+ * What is coming, computed from pending MSI installments, fixed charges, and
+ * expected income; nothing of it is recorded.
+ */
+export const projection = z.object({
+  as_of: isoDate,
+  until: isoDate,
+  /** Statements still to pay, from the oldest not yet due; `cycle_id` is null for a cycle that does not exist yet. */
+  cycles: z.array(z.object({
+    cycle_id: nullable(id),
+    card: z.string(),
+    account_id: id,
+    starts_on: isoDate,
+    closes_on: isoDate,
+    due_on: isoDate,
+    /** What is recorded and not paid yet. */
+    recorded_atoms: atomsText,
+    installments_atoms: atomsText,
+    fixed_atoms: atomsText,
+    /** What the statement will ask for: recorded plus projected. */
+    total_atoms: atomsText,
+  })),
+  /** Each projected movement: an installment or fixed charge still to come, or expected income. */
+  items: z.array(z.object({
+    occurrence_id: nullable(id),
+    schedule_id: id,
+    concept: z.string(),
+    kind: z.enum(['INSTALLMENT', 'FIXED', 'INCOME']),
+    date: isoDate,
+    atoms: atomsText,
+    account: z.string(),
+    /** The statement it lands on, for a card. */
+    closes_on: nullable(isoDate),
+  })),
+  /**
+   * Fortnights from the current one: each starts with a salary (received or
+   * expected) and pays the statements due right after it.
+   */
+  fortnights: z.array(z.object({
+    starts_on: isoDate,
+    ends_on: isoDate,
+    /** False for the current fortnight, which started with a salary already received. */
+    projected: z.boolean(),
+    opening_atoms: atomsText,
+    income_atoms: atomsText,
+    card_payments: z.array(z.object({ card: z.string(), closes_on: isoDate, due_on: isoDate, atoms: atomsText })),
+    card_payments_atoms: atomsText,
+    /** Fixed charges paid from cash in the fortnight. */
+    fixed_atoms: atomsText,
+    left_atoms: atomsText,
+  })),
+});
+
 export const apiError = z.object({ error: z.string(), message: z.string().optional() });
 
 export type LedgerAccount = z.infer<typeof ledgerAccount>;
@@ -238,6 +291,7 @@ export type CardCycle = z.infer<typeof cardCycle>;
 export type Card = z.infer<typeof card>;
 export type Occurrence = z.infer<typeof scheduledOccurrence>;
 export type ChargeDueResult = z.infer<typeof chargeDueResult>;
+export type Projection = z.infer<typeof projection>;
 export type PendingReport = z.infer<typeof pendingReport>;
 export type TransactionSummary = z.infer<typeof transactionSummary>;
 export type TransactionDetail = z.infer<typeof transactionDetail>;

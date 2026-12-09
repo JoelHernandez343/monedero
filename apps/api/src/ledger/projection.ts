@@ -1,0 +1,246 @@
+import { sql } from 'kysely';
+import type { Database } from '../db/client.ts';
+import { addDays } from '../dates.ts';
+import { type CycleTerms, newCycleDates } from './card-cycles.ts';
+import { activeRules, occurrenceQuery, recurringDates } from './schedules.ts';
+
+// What is coming, computed when asked and never stored: MSI installments and
+// fixed charges still to come (on the card cycles they will land on, created
+// in memory when they do not exist yet), and expected income, which starts each
+// fortnight. Each fortnight pays the statements due right after it.
+
+type Kind = 'INSTALLMENT' | 'FIXED' | 'INCOME';
+
+export interface ProjectedItem {
+  occurrenceId: string | null;
+  scheduleId: string;
+  concept: string;
+  kind: Kind;
+  date: string;
+  atoms: bigint;
+  accountId: string;
+  account: string;
+  onCard: boolean;
+}
+
+export interface ProjectedCycle {
+  cycleId: string | null;
+  accountId: string;
+  card: string;
+  starts_on: string;
+  closes_on: string;
+  due_on: string;
+  /** Recorded and not paid yet: the debt of the cycle. */
+  recorded: bigint;
+}
+
+/** An expected salary this close to a salary deposit was already received. */
+const RECEIVED_WITHIN_DAYS = 5;
+/** Without installments to wait for, how far to look. */
+const DEFAULT_DAYS = 31;
+
+const sum = (values: readonly bigint[]) => values.reduce((total, value) => total + value, 0n);
+const daysBetween = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000;
+
+/**
+ * The cycles of every card, known and projected. A date with no cycle gets a new
+ * one from the card's terms, fitted between the others, as posting would create.
+ */
+function cycleBook(known: ProjectedCycle[], cards: Map<string, { name: string; terms: CycleTerms | undefined }>) {
+  const byCard = Map.groupBy(known, (cycle) => cycle.accountId);
+  const place = (accountId: string, date: string): ProjectedCycle | undefined => {
+    const cycles = byCard.get(accountId) ?? [];
+    const containing = cycles.find((c) => c.starts_on <= date && date <= c.closes_on);
+    if (containing) return containing;
+    const card = cards.get(accountId);
+    if (!card?.terms) return undefined;
+    const created = { cycleId: null, accountId, card: card.name, recorded: 0n, ...newCycleDates(cycles, card.terms, date) };
+    byCard.set(accountId, [...cycles, created].toSorted((a, b) => a.closes_on.localeCompare(b.closes_on)));
+    return created;
+  };
+  const all = () => [...byCard.values()].flat();
+  return { place, all };
+}
+
+export async function projection(db: Database, workspaceId: string, asOf: string, requestedUntil?: string) {
+  const [stored, rules, cards, cycles, available, salaryDates] = await Promise.all([
+    occurrenceQuery(db, workspaceId).where('o.state', '=', 'SCHEDULED').where('s.status', '=', 'ACTIVE').execute(),
+    activeRules(db, workspaceId),
+    db.selectFrom('financial_account')
+      .select(['id', 'stable_name', 'closing_day', 'payment_window_days'])
+      .where('workspace_id', '=', workspaceId)
+      .where('account_type', '=', 'CREDIT_CARD')
+      .execute(),
+    db.selectFrom('card_cycle as c')
+      .innerJoin('financial_account as f', 'f.id', 'c.account_id')
+      .leftJoin('ledger_entry as e', (join) => join.onRef('e.card_cycle_id', '=', 'c.id').on('e.status', '=', 'POSTED').on('e.reality', '=', 'ACTUAL'))
+      .select((eb) => ['c.id', 'c.account_id', 'f.stable_name', 'c.starts_on', 'c.closes_on', 'c.due_on',
+        sql<bigint>`coalesce(sum(${eb.ref('e.amount_atoms')}), 0)::bigint`.as('net_atoms')])
+      .where('c.workspace_id', '=', workspaceId)
+      .groupBy(['c.id', 'c.account_id', 'f.stable_name', 'c.starts_on', 'c.closes_on', 'c.due_on'])
+      .orderBy('c.closes_on')
+      .execute(),
+    availableOn(db, workspaceId, asOf),
+    salaryDeposits(db, workspaceId),
+  ]);
+
+  const book = cycleBook(
+    cycles.map((c) => ({
+      cycleId: c.id, accountId: c.account_id, card: c.stable_name, starts_on: c.starts_on, closes_on: c.closes_on, due_on: c.due_on,
+      recorded: -c.net_atoms, // charges are credits on the card
+    })),
+    new Map(cards.map((card) => [card.id, {
+      name: card.stable_name,
+      terms: card.closing_day && card.payment_window_days !== null
+        ? { closingDay: card.closing_day, paymentWindowDays: card.payment_window_days }
+        : undefined,
+    }])),
+  );
+
+  const until = requestedUntil ?? defaultUntil(stored, asOf, book.place);
+
+  // Stored occurrences, then what recurring rules will add after their last one.
+  const kindOf = (scheduleType: string, direction: string | null): Kind =>
+    scheduleType === 'INSTALLMENT' ? 'INSTALLMENT' : direction === 'INFLOW' ? 'INCOME' : 'FIXED';
+  const fromStored: ProjectedItem[] = stored.map((o) => ({
+    occurrenceId: o.id, scheduleId: o.schedule_id, concept: o.concept, kind: kindOf(o.schedule_type, o.direction), date: o.due_on,
+    atoms: o.expected_amount_atoms, accountId: o.account_id, account: o.account, onCard: o.account_type === 'CREDIT_CARD',
+  }));
+  const fromRules: ProjectedItem[] = rules.flatMap((rule) => recurringDates(rule, rule.last?.due_on, until).map((date) => ({
+    occurrenceId: null, scheduleId: rule.id, concept: rule.concept, kind: kindOf('RECURRING', rule.direction), date,
+    atoms: rule.expected_amount_atoms, accountId: rule.account_id, account: rule.account, onCard: rule.account_type === 'CREDIT_CARD',
+  })));
+
+  const received = (date: string) => salaryDates.some((deposit) => daysBetween(deposit, date) <= RECEIVED_WITHIN_DAYS);
+  const items = [...fromStored, ...fromRules]
+    .flatMap((item): ProjectedItem[] => {
+      if (item.kind === 'INCOME') {
+        // Expected income already past, or received without being linked, is not coming.
+        return item.date < asOf || received(item.date) ? [] : [item];
+      }
+      // A fixed charge still pending after its date happens now; an installment
+      // belongs to its date, since the bank charges it then.
+      return item.kind === 'FIXED' && item.date < asOf ? [{ ...item, date: asOf }] : [item];
+    })
+    .filter((item) => item.date <= until)
+    .toSorted((a, b) => a.date.localeCompare(b.date) || a.concept.localeCompare(b.concept));
+
+  const placed = items.map((item) => {
+    const cycle = item.onCard && item.kind !== 'INCOME' ? book.place(item.accountId, item.date) : undefined;
+    return { ...item, closesOn: cycle?.closes_on ?? null };
+  });
+
+  const statements = book.all()
+    .filter((cycle) => cycle.due_on >= asOf)
+    .map((cycle) => {
+      const own = placed.filter((item) => item.accountId === cycle.accountId && item.closesOn === cycle.closes_on);
+      const installments = sum(own.filter((item) => item.kind === 'INSTALLMENT').map((item) => item.atoms));
+      const fixed = sum(own.filter((item) => item.kind === 'FIXED').map((item) => item.atoms));
+      return { ...cycle, installments, fixed, total: cycle.recorded + installments + fixed };
+    })
+    .filter((cycle) => cycle.total !== 0n && cycle.closes_on <= until)
+    .toSorted((a, b) => a.due_on.localeCompare(b.due_on) || a.card.localeCompare(b.card));
+
+  const fortnights = fortnightsOf({
+    asOf, until, available, placed, statements,
+    currentStart: salaryDates.filter((date) => date <= asOf).at(-1) ?? asOf,
+  });
+  return { asOf, until, statements, items: placed, fortnights };
+}
+
+/** Until the statement of the last MSI installment is due, or a month ahead without installments. */
+function defaultUntil(
+  stored: { schedule_type: string; due_on: string; account_id: string }[],
+  asOf: string,
+  place: (accountId: string, date: string) => { due_on: string } | undefined,
+): string {
+  const last = stored.filter((o) => o.schedule_type === 'INSTALLMENT').toSorted((a, b) => a.due_on.localeCompare(b.due_on)).at(-1);
+  const fallback = addDays(asOf, DEFAULT_DAYS);
+  if (!last) return fallback;
+  const due = place(last.account_id, last.due_on)?.due_on ?? last.due_on;
+  return due > fallback ? due : fallback;
+}
+
+interface FortnightInput {
+  asOf: string;
+  until: string;
+  currentStart: string;
+  available: bigint;
+  placed: (ProjectedItem & { closesOn: string | null })[];
+  statements: (ProjectedCycle & { total: bigint })[];
+}
+
+/**
+ * The current fortnight (from the last salary received) and one per expected
+ * salary after it. A statement is paid in the fortnight holding the day before it
+ * is due, or now if that day has passed.
+ */
+function fortnightsOf({ asOf, until, currentStart, available, placed, statements }: FortnightInput) {
+  const expectedStarts = placed.filter((item) => item.kind === 'INCOME' && item.date > asOf).map((item) => item.date);
+  const starts = [currentStart, ...new Set(expectedStarts)];
+  const ranges = starts.map((startsOn, i) => {
+    const next = starts[i + 1];
+    return { startsOn, endsOn: next ? addDays(next, -1) : until, projected: i > 0 };
+  });
+
+  const payOn = (cycle: { due_on: string }) => {
+    const dayBefore = addDays(cycle.due_on, -1);
+    return dayBefore > asOf ? dayBefore : asOf;
+  };
+  const inRange = (date: string, range: { startsOn: string; endsOn: string }) => range.startsOn <= date && date <= range.endsOn;
+
+  return ranges.reduce<{ opening: bigint; rows: FortnightRow[] }>((acc, range) => {
+    const fromNow = (date: string) => date >= asOf && inRange(date, range);
+    const income = sum(placed.filter((item) => item.kind === 'INCOME' && fromNow(item.date)).map((item) => item.atoms));
+    const payments = statements.filter((cycle) => cycle.total > 0n && inRange(payOn(cycle), range));
+    const paid = sum(payments.map((cycle) => cycle.total));
+    const fixed = sum(placed.filter((item) => item.kind === 'FIXED' && !item.onCard && fromNow(item.date)).map((item) => item.atoms));
+    const left = acc.opening + income - paid - fixed;
+    const row = { ...range, opening: acc.opening, income, payments, paid, fixed, left };
+    return { opening: left, rows: [...acc.rows, row] };
+  }, { opening: available, rows: [] }).rows;
+}
+
+export interface FortnightRow {
+  startsOn: string;
+  endsOn: string;
+  projected: boolean;
+  opening: bigint;
+  income: bigint;
+  payments: (ProjectedCycle & { total: bigint })[];
+  paid: bigint;
+  fixed: bigint;
+  left: bigint;
+}
+
+/** What can be spent at the end of a date: the balance of every ENVELOPE_AVAILABLE account. */
+async function availableOn(db: Database, workspaceId: string, date: string): Promise<bigint> {
+  const row = await db
+    .selectFrom('ledger_entry as e')
+    .innerJoin('ledger_account as a', 'a.id', 'e.ledger_account_id')
+    .select((eb) => sql<bigint>`coalesce(sum(${eb.ref('e.amount_atoms')}), 0)::bigint`.as('balance'))
+    .where('e.workspace_id', '=', workspaceId)
+    .where('a.role', '=', 'ENVELOPE_AVAILABLE')
+    .where('e.status', '=', 'POSTED')
+    .where('e.reality', '=', 'ACTUAL')
+    .where('e.effective_date', '<=', date)
+    .executeTakeFirstOrThrow();
+  return row.balance;
+}
+
+/** Dates a salary was received, oldest first: each starts a fortnight. */
+async function salaryDeposits(db: Database, workspaceId: string): Promise<string[]> {
+  const rows = await db
+    .selectFrom('ledger_entry as e')
+    .innerJoin('ledger_account as a', 'a.id', 'e.ledger_account_id')
+    .select('e.effective_date')
+    .distinct()
+    .where('e.workspace_id', '=', workspaceId)
+    .where('a.code', '=', 'income:salary')
+    .where('e.amount_atoms', '<', 0n) // a deposit credits income; its reversal debits it
+    .where('e.status', '=', 'POSTED')
+    .where('e.reality', '=', 'ACTUAL')
+    .orderBy('e.effective_date')
+    .execute();
+  return rows.map((row) => row.effective_date);
+}

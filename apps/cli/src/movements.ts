@@ -311,7 +311,6 @@ export function fixedCharge(m: {
   };
 }
 
-/** Fixed charges waiting to be paid by hand, near a date. */
 /** Fixed charges the bank charges by itself and still to confirm, the oldest first. */
 export const chargesToConfirm = (occurrences: Occurrence[]) => occurrences
   .filter((o) => o.state === 'SCHEDULED' && o.schedule_type === 'RECURRING' && o.direction === 'OUTFLOW' && o.auto_pay === true)
@@ -330,6 +329,7 @@ export function confirmation(
   };
 }
 
+/** Fixed charges waiting to be paid by hand, near a date. */
 export const openFixedCharges = (occurrences: Occurrence[], date: string, days = 10) => {
   const distance = (o: Occurrence) => Math.abs(Date.parse(o.due_on) - Date.parse(date)) / 86_400_000;
   return occurrences

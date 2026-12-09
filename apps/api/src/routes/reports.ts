@@ -5,6 +5,7 @@ import { sql } from 'kysely';
 import type { Database } from '../db/client.ts';
 import { addDays } from '../dates.ts';
 import { type Body, money } from '../http.ts';
+import { projection } from '../ledger/projection.ts';
 import { occurrenceBody, occurrenceQuery, toConfirm } from '../ledger/schedules.ts';
 
 /** Columns of the workbook's debt sheet that come from charges. */
@@ -162,6 +163,32 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
       to_confirm: due.filter(toConfirm).map(occurrenceBody),
       to_pay_by_hand: due.filter((o) => o.schedule_type === 'RECURRING' && o.direction === 'OUTFLOW' && !toConfirm(o)).map(occurrenceBody),
     } satisfies Body<typeof responses.pendingReport>);
+  });
+
+  // What is coming: statements to pay, projected movements, and fortnights.
+  app.get('/reports/projection', zValidator('query', requests.projectionQuery), async (c) => {
+    const { asOf, until } = c.req.valid('query');
+    const result = await projection(db, workspaceId, asOf, until);
+    return c.json({
+      as_of: result.asOf,
+      until: result.until,
+      cycles: result.statements.map((cycle) => ({
+        cycle_id: cycle.cycleId, card: cycle.card, account_id: cycle.accountId,
+        starts_on: cycle.starts_on, closes_on: cycle.closes_on, due_on: cycle.due_on,
+        recorded_atoms: money(cycle.recorded), installments_atoms: money(cycle.installments),
+        fixed_atoms: money(cycle.fixed), total_atoms: money(cycle.total),
+      })),
+      items: result.items.map((item) => ({
+        occurrence_id: item.occurrenceId, schedule_id: item.scheduleId, concept: item.concept, kind: item.kind,
+        date: item.date, atoms: money(item.atoms), account: item.account, closes_on: item.closesOn,
+      })),
+      fortnights: result.fortnights.map((f) => ({
+        starts_on: f.startsOn, ends_on: f.endsOn, projected: f.projected,
+        opening_atoms: money(f.opening), income_atoms: money(f.income),
+        card_payments: f.payments.map((cycle) => ({ card: cycle.card, closes_on: cycle.closes_on, due_on: cycle.due_on, atoms: money(cycle.total) })),
+        card_payments_atoms: money(f.paid), fixed_atoms: money(f.fixed), left_atoms: money(f.left),
+      })),
+    } satisfies Body<typeof responses.projection>);
   });
 
   // The workbook's debt sheet, computed from the ledger: one row per card cycle.

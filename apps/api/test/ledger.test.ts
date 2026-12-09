@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { uuidv7 } from '../src/ids.ts';
 import { imbalance } from '../src/ledger/post-transaction.ts';
-import { chargeKey } from '../src/ledger/schedules.ts';
+import { newCycleDates } from '../src/ledger/card-cycles.ts';
+import { chargeKey, recurringDates } from '../src/ledger/schedules.ts';
 
 describe('imbalance', () => {
   test('is zero when debits equal credits', () => {
@@ -40,5 +41,30 @@ describe('chargeKey', () => {
   test('gives each attempt after a reversal its own key', () => {
     expect(chargeKey('plan', 2, 1)).toBe('schedule:plan#2/1');
     expect(chargeKey('plan', 2, 2)).toBe('schedule:plan#2/2');
+  });
+});
+
+describe('recurringDates', () => {
+  const rule = { starts_on: '2027-01-20', ends_on: null, cadence: 'MONTHLY', expected_day: 31 };
+
+  test('starts on the first expected day on or after the start, clamped to the month', () => {
+    expect(recurringDates(rule, undefined, '2027-04-30')).toEqual(['2027-01-31', '2027-02-28', '2027-03-31', '2027-04-30']);
+  });
+
+  test('continues after the last occurrence and stops at the end of the rule', () => {
+    expect(recurringDates({ ...rule, ends_on: '2027-05-15' }, '2027-03-31', '2027-12-31')).toEqual(['2027-04-30']);
+  });
+});
+
+describe('newCycleDates', () => {
+  const terms = { closingDay: 5, paymentWindowDays: 20 };
+
+  test('spans a month up to the closing day, due after the payment window', () => {
+    expect(newCycleDates([], terms, '2027-07-20')).toEqual({ starts_on: '2027-07-06', closes_on: '2027-08-05', due_on: '2027-08-25' });
+  });
+
+  test('fits between known cycles', () => {
+    const known = [{ starts_on: '2027-06-06', closes_on: '2027-07-08', due_on: '2027-07-28' }];
+    expect(newCycleDates(known, terms, '2027-07-20').starts_on).toBe('2027-07-09');
   });
 });

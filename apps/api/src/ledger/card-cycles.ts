@@ -15,14 +15,31 @@ async function cyclesOf(db: Database, workspaceId: string, accountId: string): P
     .execute();
 }
 
+export interface CycleTerms { closingDay: number; paymentWindowDays: number }
+
 /**
- * The billing cycle of a card that contains `date`, created from the card's
- * closing day when there is none yet. A created cycle spans at most a month,
- * starts no earlier than the day after the previous one closes, and never runs
- * into the next one, so known cycles (from a
- * statement or the workbook) always win over the estimate. Closing dates are not
- * moved for weekends: the cards' real history shows banks keep the day.
+ * The dates of a new cycle containing `date`, between the known cycles of a card
+ * (sorted by closing date). It spans at most a month, starts no earlier than the
+ * day after the previous one closes, and never runs into the next one, so known
+ * cycles (from a statement or the workbook) always win over the estimate.
+ * Closing dates are not moved for weekends: the cards' real history shows banks
+ * keep the day.
  */
+export function newCycleDates(cycles: readonly Omit<Cycle, 'id'>[], terms: CycleTerms, date: string): Omit<Cycle, 'id'> {
+  const thisMonth = dayOfMonth(date, terms.closingDay);
+  const nominalClose = thisMonth >= date ? thisMonth : addMonths(thisMonth, 1, terms.closingDay);
+  const previous = cycles.findLast((c) => c.closes_on < date);
+  const next = cycles.find((c) => c.starts_on > date);
+  const closesOn = next && next.starts_on <= nominalClose ? addDays(next.starts_on, -1) : nominalClose;
+  // A month long, or shorter when the previous cycle closed later than usual; a
+  // gap after an old cycle stays a gap, to be filled by charges on those dates.
+  const nominalStart = addDays(addMonths(nominalClose, -1, terms.closingDay), 1);
+  const afterPrevious = previous ? addDays(previous.closes_on, 1) : nominalStart;
+  const startsOn = afterPrevious > nominalStart ? afterPrevious : nominalStart;
+  return { starts_on: startsOn, closes_on: closesOn, due_on: addDays(closesOn, terms.paymentWindowDays) };
+}
+
+/** The billing cycle of a card that contains `date`, created from its terms when there is none yet. */
 export async function cycleFor(db: Database, workspaceId: string, accountId: string, date: string): Promise<string> {
   const cycles = await cyclesOf(db, workspaceId, accountId);
   const containing = cycles.find((c) => c.starts_on <= date && date <= c.closes_on);
@@ -38,33 +55,26 @@ export async function cycleFor(db: Database, workspaceId: string, accountId: str
     throw new LedgerError('CARD_CYCLE_UNKNOWN', `${card.stable_name} has no closing day or payment window: send cardCycleId`);
   }
 
-  const thisMonth = dayOfMonth(date, card.closing_day);
-  const nominalClose = thisMonth >= date ? thisMonth : addMonths(thisMonth, 1, card.closing_day);
-  const previous = cycles.findLast((c) => c.closes_on < date);
-  const next = cycles.find((c) => c.starts_on > date);
-  const closesOn = next && next.starts_on <= nominalClose ? addDays(next.starts_on, -1) : nominalClose;
-  // A month long, or shorter when the previous cycle closed later than usual; a
-  // gap after an old cycle stays a gap, to be filled by charges on those dates.
-  const nominalStart = addDays(addMonths(nominalClose, -1, card.closing_day), 1);
-  const afterPrevious = previous ? addDays(previous.closes_on, 1) : nominalStart;
-  const startsOn = afterPrevious > nominalStart ? afterPrevious : nominalStart;
-
+  const dates = newCycleDates(cycles, { closingDay: card.closing_day, paymentWindowDays: card.payment_window_days }, date);
   const inserted = await db
     .insertInto('card_cycle')
     .values({
       id: uuidv7(),
       workspace_id: workspaceId,
       account_id: accountId,
-      starts_on: startsOn,
-      ends_on: closesOn,
-      closes_on: closesOn,
-      due_on: addDays(closesOn, card.payment_window_days),
+      starts_on: dates.starts_on,
+      ends_on: dates.closes_on,
+      closes_on: dates.closes_on,
+      due_on: dates.due_on,
     })
     .onConflict((oc) => oc.columns(['account_id', 'closes_on']).doNothing())
     .returning('id')
     .executeTakeFirst();
+  if (inserted) return inserted.id;
   // A concurrent request created the same cycle first: use it.
-  return inserted?.id ?? (await cyclesOf(db, workspaceId, accountId)).find((c) => c.closes_on === closesOn)!.id;
+  const winner = (await cyclesOf(db, workspaceId, accountId)).find((c) => c.closes_on === dates.closes_on);
+  if (!winner) throw new Error(`The cycle closing ${dates.closes_on} vanished while it was created`);
+  return winner.id;
 }
 
 /** New dates for a cycle, e.g. from a statement. Cycles of a card may not overlap. */

@@ -47,33 +47,58 @@ function nextDue(previous: string, cadence: string, day: number | null): string 
   }
 }
 
-/** Creates the missing occurrences of active recurring rules up to `until`; returns how many. */
-export async function syncRecurring(db: Database, workspaceId: string, until: string): Promise<number> {
+export interface RecurringRule { starts_on: string; ends_on: string | null; cadence: string; expected_day: number | null }
+
+/**
+ * Due dates of a recurring rule up to `until`: after the last one it already has,
+ * or from its start. A monthly rule with an expected day starts on the first such
+ * day on or after its start.
+ */
+export function recurringDates(rule: RecurringRule, lastDue: string | undefined, until: string): string[] {
+  const first = rule.expected_day && rule.cadence === 'MONTHLY' ? (() => {
+    const day = dayOfMonth(rule.starts_on, rule.expected_day);
+    return day >= rule.starts_on ? day : addMonths(day, 1, rule.expected_day);
+  })() : rule.starts_on;
+  const end = rule.ends_on && rule.ends_on < until ? rule.ends_on : until;
+  const dates: string[] = [];
+  for (let due = lastDue ? nextDue(lastDue, rule.cadence, rule.expected_day) : first; due <= end; due = nextDue(due, rule.cadence, rule.expected_day)) {
+    dates.push(due);
+  }
+  return dates;
+}
+
+/** Active recurring rules with their last occurrence. */
+export async function activeRules(db: Database, workspaceId: string) {
   const rules = await db
     .selectFrom('schedule as s')
     .innerJoin('recurring_rule as r', 'r.schedule_id', 's.id')
-    .select(['s.id', 's.starts_on', 's.ends_on', 'r.cadence', 'r.expected_day', 'r.expected_amount_atoms'])
+    .innerJoin('financial_account as f', 'f.id', 's.account_id')
+    .select([
+      's.id', 's.concept', 's.starts_on', 's.ends_on', 's.account_id', 'f.stable_name as account', 'f.account_type',
+      'r.direction', 'r.cadence', 'r.expected_day', 'r.expected_amount_atoms',
+    ])
     .where('s.workspace_id', '=', workspaceId)
     .where('s.status', '=', 'ACTIVE')
     .execute();
-  const created = await Promise.all(rules.map(async (rule) => {
+  return Promise.all(rules.map(async (rule) => {
     const last = await db
       .selectFrom('schedule_occurrence')
       .select(['sequence_no', 'due_on'])
+      .where('workspace_id', '=', workspaceId)
       .where('schedule_id', '=', rule.id)
       .orderBy('sequence_no', 'desc')
       .executeTakeFirst();
-    const first = rule.expected_day && rule.cadence === 'MONTHLY' ? (() => {
-      const day = dayOfMonth(rule.starts_on, rule.expected_day);
-      return day >= rule.starts_on ? day : addMonths(day, 1, rule.expected_day);
-    })() : rule.starts_on;
-    const end = rule.ends_on && rule.ends_on < until ? rule.ends_on : until;
-    const dates: string[] = [];
-    for (let due = last ? nextDue(last.due_on, rule.cadence, rule.expected_day) : first; due <= end; due = nextDue(due, rule.cadence, rule.expected_day)) {
-      dates.push(due);
-    }
+    return { ...rule, last };
+  }));
+}
+
+/** Creates the missing occurrences of active recurring rules up to `until`; returns how many. */
+export async function syncRecurring(db: Database, workspaceId: string, until: string): Promise<number> {
+  const rules = await activeRules(db, workspaceId);
+  const created = await Promise.all(rules.map(async (rule) => {
+    const dates = recurringDates(rule, rule.last?.due_on, until);
     if (dates.length === 0) return 0;
-    const start = last?.sequence_no ?? 0;
+    const start = rule.last?.sequence_no ?? 0;
     await db.insertInto('schedule_occurrence')
       .values(dates.map((dueOn, i) => ({
         id: uuidv7(), workspace_id: workspaceId, schedule_id: rule.id, sequence_no: start + i + 1,
