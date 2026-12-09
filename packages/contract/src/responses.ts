@@ -236,6 +236,34 @@ export const debtReportRow = z.object({
   pending: atomsText,
 });
 
+/** A fortnight: from a salary, received or expected, to the day before the next one. */
+export const fortnight = z.object({ starts_on: isoDate, ends_on: isoDate, projected: z.boolean() });
+
+/**
+ * What was recorded with someone in a period. A balance is positive when they owe
+ * you and negative when you owe them; each line says which side it is on.
+ */
+export const partyStatement = z.object({
+  party_id: id,
+  party: z.string(),
+  from: isoDate,
+  to: isoDate,
+  opening_atoms: atomsText,
+  lines: z.array(z.object({
+    date: isoDate,
+    transaction_id: id,
+    description: z.string(),
+    side: z.enum(['THEY_OWE', 'YOU_OWE', 'SETTLED']),
+    /** Its effect on the balance. */
+    atoms: atomsText,
+  })),
+  they_owe_atoms: atomsText,
+  you_owe_atoms: atomsText,
+  /** Paid in the period: positive when you paid them, negative when they paid you. */
+  settled_atoms: atomsText,
+  closing_atoms: atomsText,
+});
+
 /** A simulation and its plans. */
 export const scenario = z.object({
   id,
@@ -366,6 +394,8 @@ export type Projection = z.infer<typeof projection>;
 export type BudgetMonth = z.infer<typeof budgetMonth>;
 export type Budget = z.infer<typeof budget>;
 export type Scenario = z.infer<typeof scenario>;
+export type Fortnight = z.infer<typeof fortnight>;
+export type PartyStatement = z.infer<typeof partyStatement>;
 export type PendingReport = z.infer<typeof pendingReport>;
 export type TransactionSummary = z.infer<typeof transactionSummary>;
 export type TransactionDetail = z.infer<typeof transactionDetail>;

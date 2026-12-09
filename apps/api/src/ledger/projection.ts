@@ -3,6 +3,7 @@ import type { Database } from '../db/client.ts';
 import { addDays, dayOfMonth } from '../dates.ts';
 import { budgetRules, monthlySpending, monthOf, monthsBetween, ruleFor } from './budget.ts';
 import { type CycleTerms, newCycleDates } from './card-cycles.ts';
+import { receivedNear, salaryDeposits } from './fortnights.ts';
 import { scenariosToProject } from './scenarios.ts';
 import { activeRules, occurrenceQuery, recurringDates } from './schedules.ts';
 
@@ -42,8 +43,6 @@ export interface ProjectedCycle {
   recorded: bigint;
 }
 
-/** An expected salary this close to a salary deposit was already received. */
-const RECEIVED_WITHIN_DAYS = 5;
 /** Without installments to wait for, how far to look. */
 const DEFAULT_DAYS = 31;
 
@@ -55,7 +54,6 @@ const payOn = (cycle: { due_on: string }, asOf: string) => {
   const dayBefore = addDays(cycle.due_on, -1);
   return dayBefore > asOf ? dayBefore : asOf;
 };
-const daysBetween = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000;
 
 /**
  * The cycles of every card, known and projected. A date with no cycle gets a new
@@ -144,7 +142,7 @@ export async function projection(db: Database, workspaceId: string, asOf: string
     scenario: scenarioName(rule.scenario_id), ...withPeople(rule, rule.expected_amount_atoms),
   })));
 
-  const received = (date: string) => salaryDates.some((deposit) => daysBetween(deposit, date) <= RECEIVED_WITHIN_DAYS);
+  const received = (date: string) => receivedNear(salaryDates, date);
   const items = [...fromStored, ...fromRules]
     .flatMap((item): ProjectedItem[] => {
       if (item.kind === 'INCOME') {
@@ -368,21 +366,4 @@ async function availableOn(db: Database, workspaceId: string, date: string): Pro
     .where('e.effective_date', '<=', date)
     .executeTakeFirstOrThrow();
   return row.balance;
-}
-
-/** Dates a salary was received, oldest first: each starts a fortnight. */
-async function salaryDeposits(db: Database, workspaceId: string): Promise<string[]> {
-  const rows = await db
-    .selectFrom('ledger_entry as e')
-    .innerJoin('ledger_account as a', 'a.id', 'e.ledger_account_id')
-    .select('e.effective_date')
-    .distinct()
-    .where('e.workspace_id', '=', workspaceId)
-    .where('a.code', '=', 'income:salary')
-    .where('e.amount_atoms', '<', 0n) // a deposit credits income; its reversal debits it
-    .where('e.status', '=', 'POSTED')
-    .where('e.reality', '=', 'ACTUAL')
-    .orderBy('e.effective_date')
-    .execute();
-  return rows.map((row) => row.effective_date);
 }

@@ -7,7 +7,10 @@ import { type Body, money, validator } from '../http.ts';
 import { retryOnConflict } from '../db/writes.ts';
 import { budgetReport, budgetRules, monthOf, setBudget } from '../ledger/budget.ts';
 import { cycleTotals, emptyTotals, subtotals } from '../ledger/cycle-totals.ts';
+import { fortnights } from '../ledger/fortnights.ts';
+import { statement } from '../ledger/people.ts';
 import { projection } from '../ledger/projection.ts';
+import { workspaceToday } from '../workspace.ts';
 import { occurrenceBody, occurrenceQuery, recordedByChargeDue, toConfirm } from '../ledger/schedules.ts';
 
 /** A budget month as the contract sends it. */
@@ -185,6 +188,24 @@ export function reportRoutes(db: Database, workspaceId: string): Hono {
   app.get('/reports/budget', validator('query', requests.budgetReportQuery), async (c) => {
     const { from, to } = c.req.valid('query');
     return c.json((await budgetReport(db, workspaceId, from, to)).map(budgetMonthBody) satisfies Body<typeof responses.budgetMonth>[]);
+  });
+
+  // Fortnights overlapping a period: from each salary, received or expected.
+  app.get('/fortnights', validator('query', requests.dateRange), async (c) => {
+    const { from, to } = c.req.valid('query');
+    const rows = await fortnights(db, workspaceId, from, to, await workspaceToday(db, workspaceId));
+    return c.json(rows.map((f) => ({ starts_on: f.startsOn, ends_on: f.endsOn, projected: f.projected })) satisfies Body<typeof responses.fortnight>[]);
+  });
+
+  // What was recorded with someone in a period: their side, yours, and what was settled.
+  app.get('/parties/:id/statement', validator('param', requests.idParam), validator('query', requests.dateRange), async (c) => {
+    const { from, to } = c.req.valid('query');
+    const s = await statement(db, workspaceId, c.req.valid('param').id, from, to);
+    return c.json({
+      party_id: s.partyId, party: s.party, from: s.from, to: s.to, opening_atoms: money(s.opening),
+      lines: s.lines.map((l) => ({ date: l.date, transaction_id: l.transactionId, description: l.description, side: l.side, atoms: money(l.atoms) })),
+      they_owe_atoms: money(s.theyOwe), you_owe_atoms: money(s.youOwe), settled_atoms: money(s.settled), closing_atoms: money(s.closing),
+    } satisfies Body<typeof responses.partyStatement>);
   });
 
   // What is coming: statements to pay, projected movements, and fortnights.

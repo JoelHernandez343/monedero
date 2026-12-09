@@ -974,4 +974,22 @@ describe('people: shared purchases, obligations, and settlements', () => {
     assert.ok(sam.some((p) => p && BigInt(p.you_owe_atoms) >= BigInt(mxn(1_000))));
     projection.fortnights.forEach((f) => assert.equal(BigInt(f.settlements_atoms), f.parties.reduce((sum, p) => sum + BigInt(p.settle_atoms), 0n)));
   });
+  test('show what was recorded with someone in a period, and settle it', async () => {
+    assert.equal((await post({
+      type: 'SETTLEMENT', effectiveDate: '2028-01-16', description: 'You pay Sam', idempotencyKey: 'e2e:settle-sam',
+      entries: [{ ledgerAccountId: ACCOUNT.samReceivable, amountAtoms: mxn(1_000) }, { ledgerAccountId: ACCOUNT.available, amountAtoms: mxn(-1_000) }],
+    })).status, 201);
+    const { status, body } = await request('GET', `/parties/${SAM_PARTY}/statement?from=2028-01-01&to=2028-01-31`);
+    assert.equal(status, 200);
+    const january = responses.partyStatement.parse(body);
+    assert.deepEqual(january.lines.map((l) => [l.date, l.side, l.atoms]), [
+      ['2028-01-10', 'THEY_OWE', mxn(100)], ['2028-01-15', 'YOU_OWE', mxn(-1_000)], ['2028-01-16', 'SETTLED', mxn(1_000)],
+    ]);
+    assert.deepEqual([january.they_owe_atoms, january.you_owe_atoms, january.settled_atoms], [mxn(100), mxn(1_000), mxn(1_000)]);
+    assert.equal(BigInt(january.closing_atoms), BigInt(january.opening_atoms) + BigInt(mxn(100)));
+
+    const fortnights = responses.fortnight.array().parse((await request('GET', '/fortnights?from=2028-01-01&to=2028-02-29')).body);
+    assert.deepEqual(fortnights.map((f) => f.starts_on).slice(1), ['2028-01-15', '2028-01-31', '2028-02-15', '2028-02-29']);
+    assert.ok(fortnights.every((f) => f.projected));
+  });
 });

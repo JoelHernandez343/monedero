@@ -232,6 +232,9 @@ export const projectionQuery = z.object({
   scenarios: z.union([z.enum(['active', 'none']), z.string().regex(/^[0-9a-f-]{36}(,[0-9a-f-]{36})*$/, 'Scenario ids separated by commas')]).default('active'),
 });
 
+/** A period of dates, both included. */
+export const dateRange = z.object({ from: isoDate, to: isoDate }).refine((r) => r.from <= r.to, 'from must not be after to');
+
 /** A simulation that groups hypothetical plans. Creating it again by name returns it. */
 export const createScenario = z.object({ name: z.string().min(1) });
 export const debtReportQuery = z.object({ from: isoDate.optional(), to: isoDate.optional() });
