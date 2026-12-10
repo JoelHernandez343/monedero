@@ -88,3 +88,35 @@ describe('planParentsImport', () => {
       .toEqual([['Allowance', 15, 'Sam', '2027-02-21', AVAILABLE], ['Allowance', 31, 'Sam', '2027-02-21', AVAILABLE]]);
   });
 });
+
+describe('planParentsImport, harder cases', () => {
+  const split = [
+    sheet('150327', [item('THEY', 'Jacket (1/2)', '150327!B5', 500), item('YOU', 'Allowance', '150327!D5', 950)]),
+    sheet('300327', [item('THEY', 'Jacket (2/2)', '300327!B5', 500), item('YOU', 'Allowance', '300327!D5', 1000), item('THEY', 'Lamp', '300327!B6', 300)]),
+  ];
+  const parts: ImportPlan = {
+    ...balancePlan,
+    transactions: [
+      tx('workbook:balance:debt!H30#1', '2027-03-20', 'PURCHASE', [[RECEIVABLE, 10_000_000n], ['card', -10_000_000n]]),
+      tx('workbook:balance:balance!E9#1', '2027-03-15', 'CASH_EXPENSE', [['expense:general', 4_500_000n], [AVAILABLE, -4_500_000n]]),
+      // 300327 settled row by row: the allowance paid, the lamp and the jacket paid back.
+      tx('workbook:balance:balance!E10#1', '2027-03-30', 'CASH_EXPENSE', [['expense:general', 10_000_000n], [AVAILABLE, -10_000_000n]]),
+      tx('workbook:balance:balance!E10#2', '2027-03-30', 'INCOME', [[AVAILABLE, 3_000_000n], ['income:other', -3_000_000n]]),
+      tx('workbook:balance:balance!E10#3', '2027-03-30', 'INCOME', [[AVAILABLE, 5_000_000n], ['income:other', -5_000_000n]]),
+    ],
+  };
+  const result = planParentsImport({ sheets: split, ignored: [] }, parts, '2027-04-10', { file: config.file, party: config.party, obligations: [] }, RECEIVABLE, AVAILABLE);
+  const key = (k: string) => result.plan.transactions.find((t) => t.key === k);
+
+  test('recognizes a purchase the sheets charged in two parts', () => {
+    expect(key('workbook:balance:debt!H30#1')?.description).toStartWith('Jacket (1/2) + Jacket (2/2)');
+    expect(key('workbook:parents:150327!B5')).toBeUndefined();
+    expect(key('workbook:parents:300327!B5')).toBeUndefined();
+  });
+
+  test('finds a payment settled row by row: what you paid, less what they paid back', () => {
+    // 300327: you owe 1,000 and they owe 800, so its net is 200: paid as −1,000 + 300 + 500.
+    expect(['E10#1', 'E10#2', 'E10#3'].map((cell) => key(`workbook:balance:balance!${cell}`)?.type)).toEqual(['SETTLEMENT', 'REIMBURSEMENT', 'REIMBURSEMENT']);
+    expect(result.plan.warnings).toEqual([]);
+  });
+});

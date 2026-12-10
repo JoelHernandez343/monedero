@@ -47,6 +47,9 @@ export const isCarry = (item: ParentsItem) =>
   (item.cell.formula?.includes('!') ?? false) || /^ajuste (quincena pasada|de \$)/i.test(item.concept.trim());
 
 const atomsOf = (item: ParentsItem) => numberToAtoms(item.cell.value ?? 0);
+
+/** A concept without its share marks, so "Walmart (1/2)" and "Walmart (2/2)" are the same purchase. */
+const baseConcept = (concept: string) => concept.replace(/\(\s*\d+\s*\/\s*\d+\s*\)?/g, '').trim().toLowerCase();
 const sum = (values: readonly bigint[]) => values.reduce((total, value) => total + value, 0n);
 const sideTotal = (sheet: ParentsSheet, side: ParentsItem['side'], keep: (item: ParentsItem) => boolean = () => true) =>
   sum(sheet.items.filter((item) => item.side === side && keep(item)).map(atomsOf));
@@ -87,7 +90,7 @@ export function planParentsImport(workbook: ParentsWorkbook, plan: ImportPlan, u
   const purchases = plan.transactions.filter((tx) => tx.key.includes(':debt!H') && amountOn(tx, receivable) !== undefined);
   const adjustments = plan.transactions.filter((tx) => tx.key.includes(':balance!E') && (tx.type === 'CASH_EXPENSE' || tx.type === 'INCOME'));
   const recognized = new Map<string, { concept: string; listedOn: string }>(); // purchase key → the sheet row that lists it
-  const paid = new Map<string, { sheet: string; theyPay: boolean }>(); // adjustment key → sheet it paid
+  const paid = new Map<string, string>(); // adjustment key → the sheet it paid
   const recorded: PlanTransaction[] = [];
   let carriesSkipped = 0;
 
@@ -107,6 +110,22 @@ export function planParentsImport(workbook: ParentsWorkbook, plan: ImportPlan, u
       recognized.set(purchase.key, { concept: item.concept, listedOn: sheet.startsOn });
       listed.add(item);
     }
+  }
+  // A purchase the sheets charged in two parts (1/2 and 2/2, or two months at once).
+  const unlistedItems = workbook.sheets.flatMap((sheet) => sheet.items
+    .filter((item) => item.side === 'THEY' && !isCarry(item) && !listed.has(item))
+    .map((item) => ({ item, startsOn: sheet.startsOn })));
+  for (const purchase of purchases.filter((tx) => !recognized.has(tx.key))) {
+    const atoms = amountOn(purchase, receivable) ?? 0n;
+    const near = unlistedItems.filter(({ item, startsOn }) => !listed.has(item) && daysBetween(startsOn, purchase.effectiveDate) <= LISTED_WITHIN_DAYS + 15);
+    const parts = near.flatMap((a, i) => near.slice(i + 1)
+      .filter((b) => baseConcept(a.item.concept) === baseConcept(b.item.concept) && sameAmount(atomsOf(a.item) + atomsOf(b.item), atoms))
+      .map((b) => [a, b] as const))[0];
+    if (!parts) continue;
+    const [first, second] = parts;
+    recognized.set(purchase.key, { concept: `${first.item.concept} + ${second.item.concept}`, listedOn: second.startsOn > first.startsOn ? second.startsOn : first.startsOn });
+    listed.add(first.item);
+    listed.add(second.item);
   }
 
   for (const { sheet, next, endsOn } of imported) {
@@ -133,32 +152,39 @@ export function planParentsImport(workbook: ParentsWorkbook, plan: ImportPlan, u
     if (sameAmount(payment, 0n)) continue;
     const theyPay = payment < 0n;
     const wanted = theyPay ? -payment : payment;
-    const window = (tx: PlanTransaction) => !paid.has(tx.key) && tx.type === (theyPay ? 'INCOME' : 'CASH_EXPENSE')
+    const inWindow = (tx: PlanTransaction) => !paid.has(tx.key)
       && tx.effectiveDate >= addDays(sheet.startsOn, -PAID_BEFORE_DAYS) && tx.effectiveDate <= addDays(endsOn, PAID_AFTER_DAYS);
-    const cash = (tx: PlanTransaction) => { const atoms = amountOn(tx, available) ?? 0n; return atoms < 0n ? -atoms : atoms; };
-    const candidates = adjustments.filter(window).toSorted((a, b) => daysBetween(a.effectiveDate, sheet.startsOn) - daysBetween(b.effectiveDate, sheet.startsOn));
-    const single = candidates.find((tx) => sameAmount(cash(tx), wanted));
+    // What a term paid toward the sheet: an outflow pays them, an inflow is them paying you.
+    const toward = (tx: PlanTransaction) => (theyPay ? 1n : -1n) * (amountOn(tx, available) ?? 0n);
+    const candidates = adjustments.filter(inWindow).toSorted((a, b) => daysBetween(a.effectiveDate, sheet.startsOn) - daysBetween(b.effectiveDate, sheet.startsOn));
+    const forward = candidates.filter((tx) => toward(tx) > 0n);
     const cellOf = (tx: PlanTransaction) => tx.key.split('#')[0];
-    const pair = single ? undefined : candidates.flatMap((a, i) => candidates.slice(i + 1)
-      .filter((b) => cellOf(a) === cellOf(b) && sameAmount(cash(a) + cash(b), wanted)).map((b) => [a, b] as const))[0];
-    const found = single ? [single] : pair ? [...pair] : [];
+    const total = (txs: readonly PlanTransaction[]) => sum(txs.map(toward));
+    // One term; else two of the same cell; else (2023, settled row by row) three of the same cell, either way.
+    const single = forward.find((tx) => sameAmount(toward(tx), wanted));
+    const pair = single ? undefined : forward.flatMap((a, i) => forward.slice(i + 1)
+      .filter((b) => cellOf(a) === cellOf(b) && sameAmount(total([a, b]), wanted)).map((b) => [a, b]))[0];
+    const triple = single || pair ? undefined : candidates.flatMap((a, i) => candidates.slice(i + 1).flatMap((b, j) => candidates.slice(i + j + 2)
+      .filter((c) => cellOf(a) === cellOf(b) && cellOf(b) === cellOf(c) && sameAmount(total([a, b, c]), wanted)).map((c) => [a, b, c])))[0];
+    const found = single ? [single] : pair ?? triple ?? [];
     if (found.length === 0) {
       warnings.push({ address: `parents!${sheet.name}`, message: `${theyPay ? 'They paid you' : 'You paid'} ${formatAtoms(wanted)} for it, but no balance!E adjustment of that amount is near` });
     }
-    for (const tx of found) paid.set(tx.key, { sheet: sheet.name, theyPay });
+    for (const tx of found) paid.set(tx.key, sheet.name);
   }
 
   // Rewrite what the debt and balance sheets planned, then add what is new.
   const transactions = plan.transactions.map((tx): PlanTransaction => {
     const listing = recognized.get(tx.key);
     if (listing) return { ...tx, description: `${listing.concept} · ${config.party} owes you · ${tx.description}` };
-    const payment = paid.get(tx.key);
-    if (!payment) return tx;
+    const paidSheet = paid.get(tx.key);
+    if (!paidSheet) return tx;
     const atoms = amountOn(tx, available) ?? 0n;
+    const theyPaid = atoms > 0n;
     return {
       ...tx,
-      type: payment.theyPay ? 'REIMBURSEMENT' : 'SETTLEMENT',
-      description: `${payment.theyPay ? `${config.party} pays you` : `You pay ${config.party}`} (${payment.sheet}) · ${tx.key.split(':').at(-1)}`,
+      type: theyPaid ? 'REIMBURSEMENT' : 'SETTLEMENT',
+      description: `${theyPaid ? `${config.party} pays you` : `You pay ${config.party}`} (${paidSheet}) · ${tx.key.split(':').at(-1)}`,
       lines: [{ account: { code: available }, amountAtoms: atoms }, { account: party, amountAtoms: -atoms }],
     };
   });
