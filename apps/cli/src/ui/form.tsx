@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Box, Text, useInput } from 'ink';
 import { formatAtoms, parseAmountToAtoms } from '../money.ts';
 
@@ -31,10 +31,17 @@ export function Form({ title, fields, values, onChange, onSubmit, onDone }: {
   const index = Math.max(0, fields.findIndex((f) => f.name === focusName));
   const focus = fields[index];
   const set = (name: string, value: string) => onChange({ ...values, [name]: value });
+  // Left with esc while saving: what was saved stays saved, but the form is gone,
+  // so its result must not close whatever is open by then.
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
 
   const submit = () => {
     setStatus({ saving: true });
-    onSubmit().then(onDone, (error: Error) => setStatus({ error: error.message }));
+    onSubmit().then(
+      (message) => mounted.current && onDone(message),
+      (error: Error) => mounted.current && setStatus({ error: error.message }),
+    );
   };
 
   useInput((input, key) => {

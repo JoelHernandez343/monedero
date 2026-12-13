@@ -1,16 +1,17 @@
 import { useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import { pendingLines, pendingReport } from '../commands/fortnight.tsx';
-import { today } from '../dates.ts';
+import { isRealDate, today } from '../dates.ts';
 import { AdjustmentForm, EnvelopeForm, IncomeForm } from './forms.tsx';
 import { Form, type Values } from './form.tsx';
-import { useApi } from './hooks.ts';
+import { useApi, useCapture } from './hooks.ts';
 
 // "Start a fortnight": its date and what is pending, then the deposit, gains or
-// adjustments, and what to set aside. Saving a step with no amount skips it; the
+// adjustments, and what to set aside. What is pending is checked once the date is
+// confirmed, since checking creates the period's fixed charge occurrences. Saving a step with no amount skips it; the
 // envelope step repeats until skipped, to set aside in several envelopes.
 
-type Step = 'date' | 'income' | 'adjustment' | 'envelopes' | 'done';
+type Step = 'date' | 'pending' | 'income' | 'adjustment' | 'envelopes' | 'done';
 
 function Pending({ date }: { date: string }) {
   const report = useApi(() => pendingReport(date), [date]);
@@ -32,33 +33,38 @@ export function FortnightWizard({ onDone }: { onDone: (message: string) => void 
   // A new key per form, so each envelope pass is its own movement.
   const [pass, setPass] = useState(0);
   const date = values.date ?? today();
-  const real = /^\d{4}-\d{2}-\d{2}$/.test(date) && new Date(`${date}T00:00:00Z`).toISOString().startsWith(date);
   const next = (to: Step) => (message: string) => {
     if (message !== 'Skipped') setRecorded((all) => [...all, message]);
     setPass((n) => n + 1);
     setStep(to === 'envelopes' && step === 'envelopes' && message === 'Skipped' ? 'done' : to);
   };
   useInput((_input, key) => { if (key.return) onDone(`Fortnight of ${date}: ${recorded.length} recorded`); }, { isActive: step === 'done' });
+  useInput((_input, key) => { if (key.return) setStep('income'); }, { isActive: step === 'pending' });
+  // esc on what is pending goes back to the date instead of leaving.
+  useCapture(step === 'pending' ? () => setStep('date') : undefined);
 
-  const header = <Text bold color="cyan">{`START A FORTNIGHT${step === 'date' ? '' : ` · ${date}`}`}</Text>;
+  const header = <Text bold color="cyan">{`START A FORTNIGHT${step === 'date' || step === 'pending' ? '' : ` · ${date}`}`}</Text>;
   const hint = <Text dimColor>Leave the amount empty and save to skip a step.</Text>;
   return (
     <Box flexDirection="column">
       {header}
       {step === 'date' && (
+        <Form
+          title="When does it start?"
+          fields={[{ name: 'date', label: 'Date', kind: 'date' }]}
+          values={values}
+          onChange={setValues}
+          onSubmit={async () => {
+            if (!isRealDate(date)) throw new Error('Give a real YYYY-MM-DD date');
+            return 'ok';
+          }}
+          onDone={() => setStep('pending')}
+        />
+      )}
+      {step === 'pending' && (
         <>
-          <Form
-            title="When does it start?"
-            fields={[{ name: 'date', label: 'Date', kind: 'date' }]}
-            values={values}
-            onChange={setValues}
-            onSubmit={async () => {
-              if (!real) throw new Error('Give a real YYYY-MM-DD date');
-              return 'ok';
-            }}
-            onDone={() => setStep('income')}
-          />
-          {real && <Pending date={date} />}
+          <Pending date={date} />
+          <Box marginTop={1}><Text dimColor>enter continue · esc change the date</Text></Box>
         </>
       )}
       {step === 'income' && <>{hint}<IncomeForm key={pass} title="1. WHAT WAS DEPOSITED" initial={{ date }} skipWhenEmpty onDone={next('adjustment')} /></>}

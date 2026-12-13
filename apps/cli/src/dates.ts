@@ -4,6 +4,13 @@
 const parse = (date: string) => new Date(`${date}T00:00:00Z`);
 const format = (date: Date) => date.toISOString().slice(0, 10);
 
+/** Whether `text` is a real YYYY-MM-DD date (not 2026-02-30 or 2026-13-01). */
+export function isRealDate(text: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const date = parse(text);
+  return !Number.isNaN(date.getTime()) && format(date) === text;
+}
+
 export function addDays(date: string, days: number): string {
   const d = parse(date);
   d.setUTCDate(d.getUTCDate() + days);

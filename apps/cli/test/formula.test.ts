@@ -75,6 +75,13 @@ describe('splitTerms', () => {
   });
 });
 
+describe('long formulas', () => {
+  test('keep exact results without growing fractions', () => {
+    // A hundred 1/3 terms inside one group: reduced fractions add up to 100/3 exactly.
+    expect(atomsOf(`(${Array.from({ length: 100 }, () => '1/3').join('+')})*3`)).toEqual([1_000_000n]);
+  });
+});
+
 describe('rounding to atoms', () => {
   test('rounds half to even', () => {
     expect(toAtoms({ n: 1n, d: 20_000n })).toBe(0n); // 0.00005 → 0

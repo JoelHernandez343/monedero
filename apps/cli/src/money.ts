@@ -13,7 +13,8 @@ export function formatAtoms(atoms: bigint | string): string {
   if (rest > 50n || (rest === 50n && cents % 2n === 1n)) cents += 1n;
   const pesos = (cents / 100n).toLocaleString('en-US');
   const centsText = (cents % 100n).toString().padStart(2, '0');
-  return `${negative ? '-' : ''}$${pesos}.${centsText}`;
+  // An amount that rounds to zero cents has no sign: "$0.00", not "-$0.00".
+  return `${negative && cents > 0n ? '-' : ''}$${pesos}.${centsText}`;
 }
 
 /** Pesos as a JS number, for workbook cells. */

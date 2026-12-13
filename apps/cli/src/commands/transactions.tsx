@@ -1,5 +1,5 @@
 import { api, type TransactionSummary } from '../api.ts';
-import { type Command, dateOption, parse, positiveIntOption } from '../cli.ts';
+import { type Command, dateOption, parse, positiveIntOption, wholeNumberOption } from '../cli.ts';
 import { formatAtoms } from '../money.ts';
 import { emit } from '../output.ts';
 import { renderTable } from '../ui/table.tsx';
@@ -34,7 +34,7 @@ export const transactions: Command = {
     const to = dateOption(values.to, '--to');
     const rows = await api.transactions({
       limit: positiveIntOption(values.limit, '--limit') ?? 20,
-      offset: values.offset === undefined ? 0 : (positiveIntOption(values.offset, '--offset') ?? 0),
+      offset: wholeNumberOption(values.offset, '--offset') ?? 0,
       includeReversed: values.all ?? false,
       ...(from ? { from } : {}),
       ...(to ? { to } : {}),

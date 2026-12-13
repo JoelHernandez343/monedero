@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { Box, Text } from 'ink';
 import type { PostTransactionInput } from '@monedero/contract';
 import { api, type TransactionDetail } from '../api.ts';
-import { addDays, today } from '../dates.ts';
+import { addDays, isRealDate, today } from '../dates.ts';
 import { formatAtoms, parseAmountToAtoms } from '../money.ts';
 import {
   type Catalog, type Choice, CANCEL_MODES, parseShare, people, settleUp, shareOf, cancellablePlans, cancellationPreview, purchaseCancellation, adjustment, cardPayment, cards, cashAccounts, chargesToConfirm, confirmation, corrected, cycleToPay, fixedCharge, msiPurchase, openFixedCharges,
@@ -34,8 +34,7 @@ function amount(values: Values, name = 'amount'): bigint {
 
 function date(values: Values): string {
   const value = values.date ?? '';
-  const real = /^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(`${value}T00:00:00Z`).toISOString().startsWith(value);
-  if (!real) throw new Error('Give a real date as YYYY-MM-DD');
+  if (!isRealDate(value)) throw new Error('Give a real date as YYYY-MM-DD');
   return value;
 }
 
@@ -188,10 +187,12 @@ export function PaymentForm({ onDone }: { onDone: Done }) {
       fields={(data, values) => {
         const suggested = cycleToPay(cycles.data ?? [], values.date ?? today());
         const statementOptions = statements.map((c) => ({ id: c.id, label: `closes ${c.closes_on} · ${formatAtoms(c.pending_atoms)} pending` }));
+        // The amount left empty pays what the chosen statement has pending.
+        const toPay = statements.find((c) => c.id === values.cycle) ?? suggested;
         return [
           { name: 'card', label: 'Card', kind: 'select', options: accountOptions(cards(data)) },
           { name: 'cycle', label: 'Statement', kind: 'select', options: suggested ? [statementOptions.find((o) => o.id === suggested.id)!, ...statementOptions.filter((o) => o.id !== suggested.id)] : statementOptions },
-          { name: 'amount', label: 'Amount', kind: 'amount', placeholder: suggested ? `(pending: ${formatAtoms(suggested.pending_atoms)})` : '' },
+          { name: 'amount', label: 'Amount', kind: 'amount', placeholder: toPay ? `(pending: ${formatAtoms(toPay.pending_atoms)})` : '' },
           ...cashField('from', 'From', cashAccounts(data)),
           DESCRIPTION,
           DATE,
@@ -328,9 +329,12 @@ export function CardEditForm({ cardId, onDone }: { cardId: string; onDone: Done 
     name: current.stable_name, limit: pesos(current.credit_limit_atoms), closingDay: String(current.closing_day ?? ''),
     window: String(current.payment_window_days ?? ''), status: current.status,
   };
-  const number = (text: string | undefined, what: string, max = Infinity) => {
-    if (!text || !/^\d+$/.test(text) || Number(text) > max) throw new Error(`${what} must be a whole number${max < Infinity ? ` up to ${max}` : ''}`);
-    return Number(text);
+  const number = (text: string | undefined, what: string, range: { min: number; max: number }) => {
+    const value = Number(text);
+    if (!text || !/^\d+$/.test(text) || value < range.min || value > range.max) {
+      throw new Error(`${what} must be a whole number${range.max < Infinity ? ` from ${range.min} to ${range.max}` : ''}`);
+    }
+    return value;
   };
   return (
     <Form
@@ -348,8 +352,8 @@ export function CardEditForm({ cardId, onDone }: { cardId: string; onDone: Done 
       onSubmit={async () => {
         const limit = parseAmountToAtoms(shown.limit ?? '');
         if (limit === undefined || limit <= 0n) throw new Error('Give a positive limit');
-        const closingDay = number(shown.closingDay, 'Closing day', 31);
-        const window = number(shown.window, 'Days to pay');
+        const closingDay = number(shown.closingDay, 'Closing day', { min: 1, max: 31 });
+        const window = number(shown.window, 'Days to pay', { min: 0, max: Infinity });
         const changes = {
           ...(shown.name?.trim() && shown.name.trim() !== current.stable_name ? { name: shown.name.trim() } : {}),
           ...(String(limit) !== current.credit_limit_atoms ? { creditLimitAtoms: String(limit) } : {}),
@@ -379,7 +383,7 @@ export function CycleEditForm({ financialAccountId, onDone }: { financialAccount
   };
   const shown = values ?? datesOf(newest[0]!.id);
   const realDate = (text: string | undefined, what: string) => {
-    if (!text || !/^\d{4}-\d{2}-\d{2}$/.test(text) || !new Date(`${text}T00:00:00Z`).toISOString().startsWith(text)) throw new Error(`${what} must be a real YYYY-MM-DD date`);
+    if (!text || !isRealDate(text)) throw new Error(`${what} must be a real YYYY-MM-DD date`);
     return text;
   };
   return (
@@ -408,6 +412,18 @@ export function CycleEditForm({ financialAccountId, onDone }: { financialAccount
 
 // --- Correcting a transaction ----------------------------------------------------------
 
+/**
+ * The categories a line can take. Its own comes first when a person cannot pick
+ * it (MSI, an imported adjustment) or it has none, so saving keeps it as it is.
+ */
+function lineCategoryOptions(catalog: Catalog, categoryId: string | null): Option[] {
+  const categories = categoryOptions(catalog);
+  if (categoryId === null) return [{ id: NONE, label: '— none —' }, ...categories];
+  if (categories.some((c) => c.id === categoryId)) return categories;
+  const own = catalog.categories.find((c) => c.id === categoryId);
+  return [{ id: categoryId, label: own?.display_name ?? categoryId }, ...categories];
+}
+
 /** What describes a transaction: description, note, each category, and a payment's statement. */
 export function EditTransactionForm({ detail, onDone }: { detail: TransactionDetail; onDone: Done }) {
   const catalog = useApi(() => loadCatalog(), []);
@@ -424,14 +440,15 @@ export function EditTransactionForm({ detail, onDone }: { detail: TransactionDet
   const [values, setValues] = useState<Values>(initial);
   if (catalog.error) return <Text color="red">{`Error: ${catalog.error}`}</Text>;
   if (!catalog.data) return <Text dimColor>Loading…</Text>;
-  const categories = categoryOptions(catalog.data);
+  const data = catalog.data;
+  const options = (categoryId: string | null) => lineCategoryOptions(data, categoryId);
   return (
     <Form
       title="EDIT TRANSACTION"
       fields={[
         { name: 'description', label: 'Description', kind: 'text' },
         { name: 'note', label: 'Note', kind: 'text' },
-        ...categorized.map((e): Field => ({ name: `category${e.line_no}`, label: categorized.length > 1 ? `Category ${e.line_no}` : 'Category', kind: 'select', options: categories })),
+        ...categorized.map((e): Field => ({ name: `category${e.line_no}`, label: categorized.length > 1 ? `Category ${e.line_no}` : 'Category', kind: 'select', options: options(e.category_id) })),
         ...(cardLine ? [{ name: 'cycle', label: 'Statement', kind: 'select', options: (cycles.data ?? []).toReversed().map((c) => ({ id: c.id, label: `closes ${c.closes_on}` })) } as Field] : []),
       ]}
       values={values}
@@ -440,8 +457,8 @@ export function EditTransactionForm({ detail, onDone }: { detail: TransactionDet
       onSubmit={async () => {
         const lines = [
           ...categorized
-            .map((e) => ({ lineNo: e.line_no, categoryId: selected(categories, values[`category${e.line_no}`])!.id, before: e.category_id }))
-            .filter((l) => l.categoryId !== l.before)
+            .map((e) => ({ lineNo: e.line_no, categoryId: selected(options(e.category_id), values[`category${e.line_no}`])?.id ?? NONE, before: e.category_id }))
+            .filter((l) => l.categoryId !== NONE && l.categoryId !== l.before)
             .map(({ lineNo, categoryId }) => ({ lineNo, categoryId })),
           ...(cardLine && values.cycle && values.cycle !== cardLine.card_cycle_id ? [{ lineNo: cardLine.line_no, cardCycleId: values.cycle }] : []),
         ];
@@ -478,11 +495,15 @@ export function CorrectTransactionForm({ detail, onDone }: { detail: Transaction
       onDone={onDone}
       onSubmit={async () => {
         const newAmount = simple ? amount(values) : undefined;
-        const request = corrected(detail, {
+        const newDate = date(values);
+        const change = {
           amountAtoms: newAmount !== undefined && String(newAmount) !== positiveLine?.amount_atoms ? newAmount : undefined,
-          date: date(values),
-          description: values.description,
-        });
+          date: newDate !== detail.effective_date ? newDate : undefined,
+          description: values.description?.trim() && values.description.trim() !== detail.description ? values.description : undefined,
+        };
+        // Correcting reverses the original: nothing to do when nothing changed.
+        if (Object.values(change).every((value) => value === undefined)) return 'Nothing changed';
+        const request = corrected(detail, change);
         const result = await api.correctTransaction(detail.id, { transaction: request });
         return `Corrected: reversed it and recorded ${result.transactionId.slice(-8)}`;
       }}

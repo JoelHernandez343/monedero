@@ -17,9 +17,14 @@ interface Rational { n: bigint; d: bigint }
 
 const ATOMS_PER_UNIT = 10_000n;
 
+const gcd = (a: bigint, b: bigint): bigint => (b === 0n ? (a < 0n ? -a : a) : gcd(b, a % b));
+
+/** n/d in lowest terms, so long sums do not grow their denominators. */
 function rational(n: bigint, d: bigint = 1n): Rational {
   if (d === 0n) throw new FormulaError('Division by zero');
-  return d < 0n ? { n: -n, d: -d } : { n, d };
+  const divisor = gcd(n, d);
+  const sign = d < 0n ? -1n : 1n;
+  return { n: sign * n / divisor, d: sign * d / divisor };
 }
 
 const add = (a: Rational, b: Rational) => rational(a.n * b.d + b.n * a.d, a.d * b.d);

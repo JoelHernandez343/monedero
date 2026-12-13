@@ -1,6 +1,6 @@
 import { api, type BudgetMonth, type PendingReport } from '../api.ts';
 import { budgetLines } from './budget.tsx';
-import { type Command, dateOption, parse, positiveIntOption, UsageError } from '../cli.ts';
+import { type Command, dateOption, parse, UsageError, wholeNumberOption } from '../cli.ts';
 import { addDays, today } from '../dates.ts';
 import { formatAtoms } from '../money.ts';
 import { emit } from '../output.ts';
@@ -56,6 +56,6 @@ export const fortnight: Command = {
   async run(args, output) {
     if (args[0] !== 'status') throw new UsageError(usage);
     const { values } = parse(args.slice(1), { date: { type: 'string' }, days: { type: 'string' } }, usage);
-    emit(await pendingReport(dateOption(values.date, '--date') ?? today(), positiveIntOption(values.days, '--days')), output, renderPending);
+    emit(await pendingReport(dateOption(values.date, '--date') ?? today(), wholeNumberOption(values.days, '--days')), output, renderPending);
   },
 };

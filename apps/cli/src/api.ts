@@ -24,7 +24,21 @@ export class ApiError extends Error {
   }
 }
 
-export const apiUrl = () => process.env.MONEDERO_API_URL ?? `http://localhost:${process.env.PORT ?? 3000}`;
+/** The API's base URL, without a trailing slash so paths join cleanly. */
+export const apiUrl = () => (process.env.MONEDERO_API_URL ?? `http://localhost:${process.env.PORT ?? 3000}`).replace(/\/+$/, '');
+
+/** A path with its parameters encoded, so an id cannot change the route: route`/transactions/${id}`. */
+const route = (texts: TemplateStringsArray, ...params: string[]) =>
+  texts.reduce((url, text, i) => url + encodeURIComponent(params[i - 1] ?? '') + text);
+
+/** JSON when the body is JSON; an error page (e.g. a 502 from a proxy) is not. */
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
 
 interface Schema<T> { safeParse(value: unknown): { success: true; data: T } | { success: false; error: { message: string } } }
 
@@ -36,10 +50,11 @@ async function call<T>(method: 'GET' | 'POST' | 'PATCH', path: string, schema: S
   }).catch(() => {
     throw new ApiError(0, null, `Cannot reach the API at ${apiUrl()}. Start it with: mise run dev`);
   });
-  const payload: unknown = await response.json().catch(() => null);
+  const text = await response.text().catch(() => '');
+  const payload = parseJson(text);
   if (!response.ok) {
     const error = responses.apiError.safeParse(payload);
-    const detail = error.success ? error.data.message ?? error.data.error : JSON.stringify(payload);
+    const detail = error.success ? error.data.message ?? error.data.error : text.trim().slice(0, 200) || response.statusText;
     throw new ApiError(response.status, payload, `${method} ${path} → ${response.status}: ${detail}`);
   }
   const parsed = schema.safeParse(payload);
@@ -59,11 +74,11 @@ export const api = {
   parties: () => call('GET', '/parties', responses.party.array()),
   categories: () => call('GET', '/categories', responses.category.array()),
   accounts: () => call('GET', '/accounts', responses.account.array()),
-  card: (id: string) => call('GET', `/accounts/${id}`, responses.card),
-  cardCycles: (accountId: string) => call('GET', `/cards/${accountId}/cycles`, responses.cardCycle.array()),
+  card: (id: string) => call('GET', route`/accounts/${id}`, responses.card),
+  cardCycles: (accountId: string) => call('GET', route`/cards/${accountId}/cycles`, responses.cardCycle.array()),
   transactions: (params: { limit?: number; offset?: number; from?: string; to?: string; includeReversed?: boolean } = {}) =>
     call('GET', `/transactions${query({ ...params, includeReversed: params.includeReversed ? 'true' : undefined })}`, responses.transactionSummary.array()),
-  transaction: (id: string) => call('GET', `/transactions/${id}`, responses.transactionDetail),
+  transaction: (id: string) => call('GET', route`/transactions/${id}`, responses.transactionDetail),
   schedules: () => call('GET', '/schedules', responses.scheduleSummary.array()),
   occurrences: (params: { state?: string; from?: string; to?: string } = {}) =>
     call('GET', `/occurrences${query(params)}`, responses.scheduledOccurrence.array()),
@@ -80,11 +95,11 @@ export const api = {
   scenarios: () => call('GET', '/scenarios', responses.scenario.array()),
   fortnights: (from: string, to: string) => call('GET', `/fortnights${query({ from, to })}`, responses.fortnight.array()),
   partyStatement: (partyId: string, from: string, to: string) =>
-    call('GET', `/parties/${partyId}/statement${query({ from, to })}`, responses.partyStatement),
+    call('GET', `${route`/parties/${partyId}/statement`}${query({ from, to })}`, responses.partyStatement),
   createScenario: (body: CreateScenarioInput) => call('POST', '/scenarios', responses.scenarioCreated, body),
-  acceptScenario: (id: string) => call('POST', `/scenarios/${id}/accept`, responses.scenarioUpdated, {}),
-  archiveScenario: (id: string) => call('POST', `/scenarios/${id}/archive`, responses.scenarioUpdated, {}),
-  activateScenario: (id: string) => call('POST', `/scenarios/${id}/activate`, responses.scenarioUpdated, {}),
+  acceptScenario: (id: string) => call('POST', route`/scenarios/${id}/accept`, responses.scenarioUpdated, {}),
+  archiveScenario: (id: string) => call('POST', route`/scenarios/${id}/archive`, responses.scenarioUpdated, {}),
+  activateScenario: (id: string) => call('POST', route`/scenarios/${id}/activate`, responses.scenarioUpdated, {}),
   debtReport: () => call('GET', '/reports/debt', responses.debtReportRow.array()),
 
   createCard: (body: CreateCardInput) => call('POST', '/accounts', responses.cardCreated, body),
@@ -92,13 +107,13 @@ export const api = {
   createSchedule: (body: ScheduleInput) => call('POST', '/schedules', responses.scheduleCreated, body),
   syncSchedules: (until: string) => call('POST', '/schedules/sync', responses.schedulesSynced, { until }),
   chargeDue: (until: string) => call('POST', '/schedules/charge-due', responses.chargeDueResult, { until }),
-  cancelSchedule: (id: string) => call('POST', `/schedules/${id}/cancel`, responses.scheduleCancelled, {}),
-  cancelPurchase: (id: string, body: CancelPurchaseInput) => call('POST', `/schedules/${id}/cancel-purchase`, responses.purchaseCancelled, body),
-  confirmOccurrence: (id: string, body: ConfirmOccurrenceInput) => call('POST', `/occurrences/${id}/confirm`, responses.transactionPosted, body),
+  cancelSchedule: (id: string) => call('POST', route`/schedules/${id}/cancel`, responses.scheduleCancelled, {}),
+  cancelPurchase: (id: string, body: CancelPurchaseInput) => call('POST', route`/schedules/${id}/cancel-purchase`, responses.purchaseCancelled, body),
+  confirmOccurrence: (id: string, body: ConfirmOccurrenceInput) => call('POST', route`/occurrences/${id}/confirm`, responses.transactionPosted, body),
   postTransaction: (body: PostTransactionInput) => call('POST', '/transactions', responses.transactionPosted, body),
-  reverseTransaction: (id: string) => call('POST', `/transactions/${id}/reverse`, responses.transactionPosted, {}),
-  editTransaction: (id: string, body: EditTransactionInput) => call('PATCH', `/transactions/${id}`, responses.transactionDetail, body),
-  correctTransaction: (id: string, body: CorrectTransactionInput) => call('POST', `/transactions/${id}/correct`, responses.transactionCorrected, body),
-  updateCard: (id: string, body: UpdateCardInput) => call('PATCH', `/accounts/${id}`, responses.card, body),
-  updateCycle: (id: string, body: UpdateCycleInput) => call('PATCH', `/card-cycles/${id}`, responses.cycleUpdated, body),
+  reverseTransaction: (id: string) => call('POST', route`/transactions/${id}/reverse`, responses.transactionPosted, {}),
+  editTransaction: (id: string, body: EditTransactionInput) => call('PATCH', route`/transactions/${id}`, responses.transactionDetail, body),
+  correctTransaction: (id: string, body: CorrectTransactionInput) => call('POST', route`/transactions/${id}/correct`, responses.transactionCorrected, body),
+  updateCard: (id: string, body: UpdateCardInput) => call('PATCH', route`/accounts/${id}`, responses.card, body),
+  updateCycle: (id: string, body: UpdateCycleInput) => call('PATCH', route`/card-cycles/${id}`, responses.cycleUpdated, body),
 };

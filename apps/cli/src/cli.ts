@@ -1,4 +1,5 @@
 import { parseArgs, type ParseArgsConfig } from 'node:util';
+import { isRealDate } from './dates.ts';
 
 // Argument parsing shared by every command: strict (an unknown flag is an error,
 // not silently ignored), with validators for the values the API expects.
@@ -21,15 +22,10 @@ export function parse<O extends Options>(args: string[], options: O, usage: stri
   }
 }
 
-const isRealDate = (text: string) => {
-  const date = new Date(`${text}T00:00:00Z`);
-  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(text);
-};
-
 /** A YYYY-MM-DD option that is also a real date (not 2026-02-30). */
 export function dateOption(value: string | undefined, flag: string): string | undefined {
   if (value === undefined) return undefined;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !isRealDate(value)) throw new UsageError(`${flag} must be a date as YYYY-MM-DD, got "${value}"`);
+  if (!isRealDate(value)) throw new UsageError(`${flag} must be a date as YYYY-MM-DD, got "${value}"`);
   return value;
 }
 
@@ -43,6 +39,14 @@ export function positiveIntOption(value: string | undefined, flag: string): numb
   if (value === undefined) return undefined;
   const number = Number(value);
   if (!Number.isInteger(number) || number < 1) throw new UsageError(`${flag} must be a positive whole number, got "${value}"`);
+  return number;
+}
+
+/** A whole number option that may be 0, such as an offset. */
+export function wholeNumberOption(value: string | undefined, flag: string): number | undefined {
+  if (value === undefined) return undefined;
+  const number = Number(value);
+  if (value.trim() === '' || !Number.isInteger(number) || number < 0) throw new UsageError(`${flag} must be a whole number (0 or more), got "${value}"`);
   return number;
 }
 

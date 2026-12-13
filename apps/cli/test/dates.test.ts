@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { addMonths, today } from '../src/dates.ts';
+import { addMonths, isRealDate, today } from '../src/dates.ts';
 
 describe('today', () => {
   test('uses the local date, not UTC', () => {
@@ -19,5 +19,12 @@ describe('addMonths with a day', () => {
   test('moves to that day of the month, clamped to its last day', () => {
     expect(addMonths('2026-02-28', 1, 30)).toBe('2026-03-30');
     expect(addMonths('2026-01-30', 1, 30)).toBe('2026-02-28');
+  });
+});
+
+describe('isRealDate', () => {
+  test('accepts real dates and rejects impossible ones without throwing', () => {
+    expect(isRealDate('2028-02-29')).toBe(true);
+    expect(['2027-02-29', '2026-13-01', '2026-00-10', '2026-1-01', ''].map(isRealDate)).toEqual([false, false, false, false, false]);
   });
 });

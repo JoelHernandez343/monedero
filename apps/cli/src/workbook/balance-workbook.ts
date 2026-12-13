@@ -62,8 +62,11 @@ export interface BalanceWorkbook {
   resolve: Resolve;
 }
 
-const isoDate = (value: unknown): string | null =>
-  value instanceof Date ? value.toISOString().slice(0, 10) : null;
+/** A cell's date as YYYY-MM-DD, also when a formula computes it (e.g. =A2+14). */
+function isoDate(cell: ExcelJS.Cell): string | null {
+  const value = cell.formula !== undefined ? cell.result : cell.value;
+  return value instanceof Date ? value.toISOString().slice(0, 10) : null;
+}
 
 export function numberOf(cell: ExcelJS.Cell): number | null {
   const value = cell.formula !== undefined ? cell.result : cell.value;
@@ -99,7 +102,7 @@ export async function readBalanceWorkbook(path: string): Promise<BalanceWorkbook
 
   const debt: DebtRow[] = [];
   debtSheet.eachRow((row, r) => {
-    const period = isoDate(row.getCell('A').value);
+    const period = isoDate(row.getCell('A'));
     const account = textOf(row.getCell('B'));
     if (r === 1 || !period || !account) return;
     debt.push({
@@ -114,7 +117,7 @@ export async function readBalanceWorkbook(path: string): Promise<BalanceWorkbook
 
   const balance: BalanceRow[] = [];
   balanceSheet.eachRow((row, r) => {
-    const date = isoDate(row.getCell('A').value);
+    const date = isoDate(row.getCell('A'));
     if (r === 1 || !date) return;
     const cells = Object.fromEntries((['B', 'C', 'D', 'E', 'F', 'G', 'H'] as const)
       .map((col) => [col, input(balanceSheet, `${col}${r}`)])) as BalanceRow['cells'];
@@ -123,7 +126,7 @@ export async function readBalanceWorkbook(path: string): Promise<BalanceWorkbook
 
   const deferred: DeferredRow[] = [];
   deferredSheet.eachRow((row, r) => {
-    const start = isoDate(row.getCell('B').value);
+    const start = isoDate(row.getCell('B'));
     const periods = numberOf(row.getCell('A'));
     const amount = numberOf(row.getCell('G'));
     if (r === 1 || !start || !periods || amount === null) return;

@@ -74,7 +74,8 @@ async function compare(dir: string, until: string): Promise<{ cycles: CycleCompa
         apiLeft: BigInt(apiRow?.available ?? '0'),
         envelopes: columns.map((column) => ({ excel: atoms(row.cells[column].value), api: apiEnvelope(envelopes[column]!) })),
         // The workbook's H should equal G plus its envelope columns; compare against that, not H itself.
-        excelTotal: ENVELOPE_COLUMNS.reduce((sum, column) => sum + atoms(row.cells[column].value), atoms(row.cells.G.value)),
+        // Only the configured columns: the others are not imported, so the API has none of their money.
+        excelTotal: columns.reduce((sum, column) => sum + atoms(row.cells[column].value), atoms(row.cells.G.value)),
         apiTotal: BigInt(apiRow?.total ?? '0'),
       };
     })
@@ -190,7 +191,7 @@ function ComparisonView({ report }: { report: ComparisonReport }) {
     { header: 'Available API', width: 14, align: 'right', value: (f) => formatAtoms(f.apiLeft) },
     { header: 'Δ', width: 11, align: 'right', value: (f) => delta(f.excelLeft, f.apiLeft), color: (f) => deltaColor(f.excelLeft, f.apiLeft) },
     { header: 'Envelopes Δ', width: 11, align: 'right', value: (f) => (envelopesDiffer(f) ? formatAtoms(envelopeDelta(f)) : '✓'), color: (f) => (envelopesDiffer(f) ? 'red' : 'green') },
-    { header: 'G+C+D Excel', width: 12, align: 'right', value: (f) => formatAtoms(f.excelTotal) },
+    { header: 'Total Excel', width: 12, align: 'right', value: (f) => formatAtoms(f.excelTotal) },
     { header: 'Total Δ', width: 11, align: 'right', value: (f) => delta(f.excelTotal, f.apiTotal), color: (f) => deltaColor(f.excelTotal, f.apiTotal) },
   ];
 

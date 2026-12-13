@@ -12,9 +12,10 @@ import { Table } from './table.tsx';
 // The read-only views. Keys are the same everywhere: ↑↓ change the page (↓ older,
 // ↑ newer) and ←→ change what the view is about (the card, section, month, or date).
 
-export function Loading({ error, children }: { error?: string | undefined; children?: ReactNode }) {
+/** A view's error, or "Loading…" until its data is `ready`, above what it shows meanwhile (e.g. its keys). */
+export function Loading({ error, ready, children }: { error?: string | undefined; ready: boolean; children?: ReactNode }) {
   if (error) return <Text color="red">{`Error: ${error}`}</Text>;
-  return children ? <>{children}</> : <Text dimColor>Loading…</Text>;
+  return <>{!ready && <Text dimColor>Loading…</Text>}{children}</>;
 }
 
 export function Footer({ keys }: { keys: string }) {
@@ -24,12 +25,13 @@ export function Footer({ keys }: { keys: string }) {
 const BACK = 'esc back · q quit';
 const pageLabel = (page: number, pages: number) => (pages > 1 ? `page ${page + 1}/${pages}` : '');
 
-/** ↑↓ paging for a view, with the page kept in range by pageOf. */
-function usePaging(isActive = true) {
+/** ↑↓ paging for a view of `rowCount` rows in pages of `size`, kept on its pages. */
+function usePaging(rowCount: number, size: number, isActive = true) {
   const [page, setPage] = useState(0);
+  const last = Math.max(0, Math.ceil(rowCount / size) - 1);
   useInput((_input, key) => {
-    if (key.downArrow) setPage((p) => p + 1);
-    if (key.upArrow) setPage((p) => Math.max(0, p - 1));
+    if (key.downArrow) setPage((p) => Math.min(last, p + 1));
+    if (key.upArrow) setPage((p) => Math.max(0, Math.min(last, p) - 1));
   }, { isActive });
   return [page, setPage] as const;
 }
@@ -77,7 +79,7 @@ export function BalancesView() {
   }
 
   return (
-    <Loading error={cash.error ?? balances.error}>
+    <Loading error={cash.error ?? balances.error} ready={cash.data !== undefined}>
       {cash.data && (row ? (
         <Box flexDirection="column">
           <Text>
@@ -166,9 +168,11 @@ export function CardsView() {
   const [cardIndex, setCardIndex] = useState(0);
   const [editing, setEditing] = useState<'card' | 'cycle'>();
   const [notice, setNotice] = useState<string>();
-  const [page, setPage] = usePaging(!editing);
-  useCapture(editing ? () => setEditing(undefined) : undefined);
   const cards = (accounts.data ?? []).filter((a) => a.account_type === 'CREDIT_CARD');
+  const card = cards[cardIndex % Math.max(cards.length, 1)];
+  const cycles = (debt.data ?? []).filter((row) => row.account === card?.stable_name).toReversed();
+  const [page, setPage] = usePaging(cycles.length, CYCLES_PER_PAGE, !editing);
+  useCapture(editing ? () => setEditing(undefined) : undefined);
   // ←→ wrap around the cards, and each card starts on its newest cycles; e and c edit.
   useInput((input, key) => {
     const step = key.leftArrow ? -1 : key.rightArrow ? 1 : 0;
@@ -181,19 +185,17 @@ export function CardsView() {
       setEditing(input === 'e' ? 'card' : 'cycle');
     }
   }, { isActive: !editing });
-  const card = cards[cardIndex % Math.max(cards.length, 1)];
   const done = (message: string) => { setEditing(undefined); setNotice(message); setVersion((v) => v + 1); };
   if (editing && card) {
     return editing === 'card'
       ? <CardEditForm cardId={card.id} onDone={done} />
       : <CycleEditForm financialAccountId={card.id} onDone={done} />;
   }
-  const cycles = (debt.data ?? []).filter((row) => row.account === card?.stable_name).toReversed();
   const shown = pageOf(cycles, page, CYCLES_PER_PAGE);
   const upcoming = (projection.data?.cycles ?? []).filter((c) => c.account_id === card?.id);
 
   return (
-    <Loading error={accounts.error ?? debt.error}>
+    <Loading error={accounts.error ?? debt.error} ready={accounts.data !== undefined && debt.data !== undefined}>
       {accounts.data && debt.data && (
         <Box flexDirection="column">
           <Text>
@@ -243,7 +245,7 @@ export function SpendingView() {
   });
   const total = (data ?? []).reduce((sum, row) => sum + BigInt(row.spent_atoms), 0n);
   return (
-    <Loading error={error}>
+    <Loading error={error} ready={data !== undefined}>
       {data && (
         <Box flexDirection="column">
           <Table title={`SPENDING IN ${month}`} rows={data} empty="No spending this month" columns={[
@@ -298,7 +300,7 @@ export function PeopleView() {
   });
   if (catalog.data && everyone.length === 0) return <Text dimColor>Nobody to show: share an expense with someone first</Text>;
   return (
-    <Loading error={catalog.error ?? fortnight.error}>
+    <Loading error={catalog.error ?? fortnight.error} ready={fortnight.data !== undefined}>
       {fortnight.data && (
         <Box flexDirection="column">
           {partyLines(fortnight.data).map((line, i) => <Text key={i} {...(i === 0 ? { bold: true, color: 'cyan' } : {})}>{line}</Text>)}
@@ -312,7 +314,9 @@ export function PeopleView() {
 export function SchedulesView() {
   const { data, error } = useApi(() => api.schedules(), []);
   const [section, setSection] = useState(0);
-  const [page, setPage] = usePaging();
+  const current = SECTIONS[section]!;
+  const sectionRows = current.rows(data ?? []);
+  const [page, setPage] = usePaging(sectionRows.length, SCHEDULES_PER_PAGE);
   useInput((_input, key) => {
     const step = key.leftArrow ? -1 : key.rightArrow ? 1 : 0;
     if (step !== 0) {
@@ -320,12 +324,11 @@ export function SchedulesView() {
       setPage(0);
     }
   });
-  const current = SECTIONS[section]!;
-  const shown = pageOf(current.rows(data ?? []), page, SCHEDULES_PER_PAGE);
+  const shown = pageOf(sectionRows, page, SCHEDULES_PER_PAGE);
   const installments = current.title !== 'Fixed charges';
 
   return (
-    <Loading error={error}>
+    <Loading error={error} ready={data !== undefined}>
       {data && (
         <Box flexDirection="column">
           <Text>
@@ -389,7 +392,7 @@ export function TransactionsView() {
     return <TransactionDetailView id={openId} onClose={(message) => { setOpenId(undefined); setNotice(message); setVersion((v) => v + 1); }} />;
   }
   return (
-    <Loading error={error}>
+    <Loading error={error} ready={data !== undefined}>
       {notice && <Text color="green">{`✓ ${notice}`}</Text>}
       {data && (
         <Table title={`TRANSACTIONS, NEWEST FIRST  page ${page + 1}${hasOlder ? '' : ' (oldest)'}${all ? ' · with reversed' : ''}`} rows={rows} columns={[
@@ -412,7 +415,8 @@ function TransactionDetailView({ id, onClose }: { id: string; onClose: (message?
   const catalog = useApi(() => loadCatalog(), []);
   const [mode, setMode] = useState<'view' | 'confirm' | 'edit' | 'correct'>('view');
   const [failure, setFailure] = useState<string>();
-  useCapture(mode === 'edit' || mode === 'correct' ? () => setMode('view') : undefined);
+  // esc cancels a confirmation or closes a form, back to the transaction.
+  useCapture(mode === 'view' ? undefined : () => setMode('view'));
   const t = detail.data;
   const fixable = t && !t.reversal_of_id && !t.reversed_by_id;
   useInput((input) => {
@@ -431,7 +435,7 @@ function TransactionDetailView({ id, onClose }: { id: string; onClose: (message?
   if (t && mode === 'correct') return <CorrectTransactionForm detail={t} onDone={(message) => onClose(message)} />;
   const categoryName = (categoryId: string | null) => catalog.data?.categories.find((c) => c.id === categoryId)?.display_name ?? '';
   return (
-    <Loading error={detail.error}>
+    <Loading error={detail.error} ready={t !== undefined}>
       {t && (
         <Box flexDirection="column">
           <Text bold color="cyan">{t.description}</Text>
@@ -447,7 +451,7 @@ function TransactionDetailView({ id, onClose }: { id: string; onClose: (message?
             { header: 'Category', width: 24, value: (e) => categoryName(e.category_id) },
           ]} />
           {failure && <Text color="red">{failure}</Text>}
-          {mode === 'confirm' && <Box marginTop={1}><Text color="yellow">Reverse this transaction on its own date? y / n</Text></Box>}
+          {mode === 'confirm' && <Box marginTop={1}><Text color="yellow">Reverse this transaction on its own date? y / n (esc cancels)</Text></Box>}
         </Box>
       )}
       <Footer keys={fixable ? 'r reverse · e edit · c correct (reversal + corrected version) · esc back' : 'esc back'} />

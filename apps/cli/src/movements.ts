@@ -364,7 +364,7 @@ export function fixedCharge(m: {
   owedTo?: string | undefined;
 }): CreateScheduleInput {
   positive(m.amountAtoms);
-  if (m.day !== undefined && (m.day < 1 || m.day > 31)) throw new Error('The day must be between 1 and 31');
+  if (m.day !== undefined && (!Number.isInteger(m.day) || m.day < 1 || m.day > 31)) throw new Error('The day must be a whole number between 1 and 31');
   if (m.sharedWith && (m.sharedWith.numerator < 1 || m.sharedWith.numerator > m.sharedWith.denominator)) throw new Error('The share must be a fraction like 1/2');
   if (m.owedTo && m.sharedWith) throw new Error('What you owe someone is not shared with anyone');
   return {

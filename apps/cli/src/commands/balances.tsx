@@ -25,7 +25,7 @@ export const renderBalances = (report: BalancesReport) => renderTable({
   columns: [
     { header: 'Account', width: 44, value: (b) => b.display_name ? `${b.display_name} (${b.code})` : b.code },
     { header: 'Balance', width: 16, align: 'right', value: (b) => formatAtoms(owed(b)) },
-    { header: '', width: 10, value: (b) => (b.account_class === 'LIABILITY' ? 'owed' : b.role === 'RECEIVABLE' ? 'owed to you' : '') },
+    { header: '', width: 11, value: (b) => (b.account_class === 'LIABILITY' ? 'owed' : b.role === 'RECEIVABLE' ? 'owed to you' : '') },
   ],
 });
 
