@@ -2,12 +2,18 @@
 
 /** DSQL reports an optimistic-concurrency conflict as a serialization failure, as PostgreSQL does under SERIALIZABLE. */
 const SERIALIZATION_FAILURE = '40001';
+const UNIQUE_VIOLATION = '23505';
 const MAX_ATTEMPTS = 4;
 /** DSQL changes at most 3,000 rows in one transaction: big inserts go in batches well below it. */
 export const BATCH_ROWS = 1_000;
 
-const isConflict = (error: unknown) =>
-  typeof error === 'object' && error !== null && 'code' in error && error.code === SERIALIZATION_FAILURE;
+const hasCode = (error: unknown, code: string) =>
+  typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+
+const isConflict = (error: unknown) => hasCode(error, SERIALIZATION_FAILURE);
+
+/** A unique constraint rejected the write: usually a concurrent request created the same thing first. */
+export const isUniqueViolation = (error: unknown) => hasCode(error, UNIQUE_VIOLATION);
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 

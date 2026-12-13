@@ -2,7 +2,7 @@ import { type CreateSchedule, requests, type responses } from '@monedero/contrac
 import { Hono } from 'hono';
 import type { Database } from '../db/client.ts';
 import { type Body, money, validator } from '../http.ts';
-import { retryOnConflict } from '../db/writes.ts';
+import { isUniqueViolation, retryOnConflict } from '../db/writes.ts';
 import { uuidv7 } from '../ids.ts';
 import { LedgerError } from '../ledger/post-transaction.ts';
 import { acceptScenario, checkScenarioOpen, createScenario, listScenarios, setScenarioStatus } from '../ledger/scenarios.ts';
@@ -37,75 +37,83 @@ export function scheduleRoutes(db: Database, workspaceId: string): Hono {
     validate(input);
     if (input.scenarioId) await checkScenarioOpen(db, workspaceId, input.scenarioId);
 
-    const existing = await db
+    const findExisting = () => db
       .selectFrom('schedule')
       .select('id')
       .where('workspace_id', '=', workspaceId)
       .where('idempotency_key', '=', input.idempotencyKey)
       .executeTakeFirst();
-    if (existing) {
-      return c.json({ scheduleId: existing.id, created: false, occurrences: await occurrenceIds(db, workspaceId, existing.id) } satisfies Body<typeof responses.scheduleCreated>, 200);
-    }
+    const alreadyCreated = async (scheduleId: string) =>
+      c.json({ scheduleId, created: false, occurrences: await occurrenceIds(db, workspaceId, scheduleId) } satisfies Body<typeof responses.scheduleCreated>, 200);
+    const existing = await findExisting();
+    if (existing) return alreadyCreated(existing.id);
 
     const scheduleId = uuidv7();
-    await db.transaction().execute(async (trx) => {
-      await trx.insertInto('schedule').values({
-        id: scheduleId,
-        workspace_id: workspaceId,
-        schedule_type: input.type,
-        status: input.status,
-        concept: input.concept,
-        starts_on: input.startsOn,
-        ends_on: input.endsOn ?? null,
-        account_id: input.accountId,
-        currency: 'MXN',
-        idempotency_key: input.idempotencyKey,
-        scenario_id: input.scenarioId ?? null,
-      }).execute();
+    try {
+      await db.transaction().execute(async (trx) => {
+        await trx.insertInto('schedule').values({
+          id: scheduleId,
+          workspace_id: workspaceId,
+          schedule_type: input.type,
+          status: input.status,
+          concept: input.concept,
+          starts_on: input.startsOn,
+          ends_on: input.endsOn ?? null,
+          account_id: input.accountId,
+          currency: 'MXN',
+          idempotency_key: input.idempotencyKey,
+          scenario_id: input.scenarioId ?? null,
+        }).execute();
 
-      if (input.installment) {
-        await trx.insertInto('installment_plan').values({
-          schedule_id: scheduleId,
-          workspace_id: workspaceId,
-          total_amount_atoms: input.installment.totalAtoms,
-          installment_count: input.installment.installmentCount,
-          // Installments are split in whole cents and the last absorbs the rest.
-          rounding_mode: 'LAST_ABSORBS',
-          shared_with_party_id: input.installment.sharedWithPartyId ?? null,
-          share_numerator: input.installment.shareNumerator ?? null,
-          share_denominator: input.installment.shareDenominator ?? null,
-        }).execute();
-      }
-      if (input.recurring) {
-        const r = input.recurring;
-        await trx.insertInto('recurring_rule').values({
-          schedule_id: scheduleId,
-          workspace_id: workspaceId,
-          direction: r.direction,
-          expected_amount_atoms: r.expectedAtoms,
-          cadence: r.cadence,
-          expected_day: r.expectedDay ?? null,
-          auto_pay: r.autoPay,
-          shared_with_party_id: r.sharedWithPartyId ?? null,
-          share_numerator: r.shareNumerator ?? null,
-          share_denominator: r.shareDenominator ?? null,
-          payee_party_id: r.payeePartyId ?? null,
-        }).execute();
-      }
-      if (input.occurrences.length > 0) {
-        await trx.insertInto('schedule_occurrence')
-          .values(input.occurrences.map((o) => ({
-            id: uuidv7(),
-            workspace_id: workspaceId,
+        if (input.installment) {
+          await trx.insertInto('installment_plan').values({
             schedule_id: scheduleId,
-            sequence_no: o.sequenceNo,
-            due_on: o.dueOn,
-            expected_amount_atoms: o.expectedAtoms,
-            state: o.state,
-          })))
-          .execute();
-      }
-    });
+            workspace_id: workspaceId,
+            total_amount_atoms: input.installment.totalAtoms,
+            installment_count: input.installment.installmentCount,
+            // Installments are split in whole cents and the last absorbs the rest.
+            rounding_mode: 'LAST_ABSORBS',
+            shared_with_party_id: input.installment.sharedWithPartyId ?? null,
+            share_numerator: input.installment.shareNumerator ?? null,
+            share_denominator: input.installment.shareDenominator ?? null,
+          }).execute();
+        }
+        if (input.recurring) {
+          const r = input.recurring;
+          await trx.insertInto('recurring_rule').values({
+            schedule_id: scheduleId,
+            workspace_id: workspaceId,
+            direction: r.direction,
+            expected_amount_atoms: r.expectedAtoms,
+            cadence: r.cadence,
+            expected_day: r.expectedDay ?? null,
+            auto_pay: r.autoPay,
+            shared_with_party_id: r.sharedWithPartyId ?? null,
+            share_numerator: r.shareNumerator ?? null,
+            share_denominator: r.shareDenominator ?? null,
+            payee_party_id: r.payeePartyId ?? null,
+          }).execute();
+        }
+        if (input.occurrences.length > 0) {
+          await trx.insertInto('schedule_occurrence')
+            .values(input.occurrences.map((o) => ({
+              id: uuidv7(),
+              workspace_id: workspaceId,
+              schedule_id: scheduleId,
+              sequence_no: o.sequenceNo,
+              due_on: o.dueOn,
+              expected_amount_atoms: o.expectedAtoms,
+              state: o.state,
+            })))
+            .execute();
+        }
+      });
+    } catch (error) {
+      // A concurrent request with the same key created it first.
+      const winner = isUniqueViolation(error) ? await findExisting() : undefined;
+      if (winner) return alreadyCreated(winner.id);
+      throw error;
+    }
     return c.json({ scheduleId, created: true, occurrences: await occurrenceIds(db, workspaceId, scheduleId) } satisfies Body<typeof responses.scheduleCreated>, 201);
   }));
 

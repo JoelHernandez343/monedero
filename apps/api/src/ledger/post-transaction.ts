@@ -1,6 +1,6 @@
 import type { TransactionType } from '@monedero/contract';
 import type { Database } from '../db/client.ts';
-import { retryOnConflict } from '../db/writes.ts';
+import { isUniqueViolation, retryOnConflict } from '../db/writes.ts';
 import { uuidv7 } from '../ids.ts';
 import { cycleFor } from './card-cycles.ts';
 import { LedgerError } from './errors.ts';
@@ -142,14 +142,11 @@ async function attemptPost(
       }
     });
   } catch (error) {
-    if (pgCode(error) === '23505') {
-      const constraint = (error as { constraint?: string }).constraint ?? '';
-      if (constraint.includes('idempotency_key')) {
-        // A concurrent request with the same key won the race.
-        const winner = await findByIdempotencyKey(db, workspaceId, input.idempotencyKey);
-        if (winner) return { transactionId: winner, created: false };
-      }
-      if (constraint.includes('external_ref')) {
+    if (isUniqueViolation(error)) {
+      // A concurrent request with the same key won the race.
+      const winner = await findByIdempotencyKey(db, workspaceId, input.idempotencyKey);
+      if (winner) return { transactionId: winner, created: false };
+      if (await externalRefTaken(db, workspaceId, entries)) {
         throw new LedgerError('DUPLICATE_EXTERNAL_REF', 'A bank line with this external reference was already recorded');
       }
     }
@@ -267,8 +264,15 @@ export async function findByIdempotencyKey(
   return row?.id;
 }
 
-function pgCode(error: unknown): string | undefined {
-  return typeof error === 'object' && error !== null && 'code' in error
-    ? String((error as { code: unknown }).code)
-    : undefined;
+/** Whether one of the bank lines of these entries was already recorded on its account. */
+async function externalRefTaken(db: Database, workspaceId: string, entries: readonly EntryInput[]): Promise<boolean> {
+  const referenced = entries.flatMap((entry) => (entry.externalRef ? [{ account: entry.ledgerAccountId, ref: entry.externalRef }] : []));
+  if (referenced.length === 0) return false;
+  const taken = await db
+    .selectFrom('ledger_entry')
+    .select('id')
+    .where('workspace_id', '=', workspaceId)
+    .where((eb) => eb.or(referenced.map(({ account, ref }) => eb.and([eb('ledger_account_id', '=', account), eb('external_ref', '=', ref)]))))
+    .executeTakeFirst();
+  return taken !== undefined;
 }

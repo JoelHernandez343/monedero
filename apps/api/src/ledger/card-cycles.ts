@@ -160,13 +160,16 @@ export async function updateCycle(
     .where('id', '=', cycleId)
     .execute();
 
-  // Lines stay in their cycle; say how many now fall outside its dates.
+  // Lines stay in their cycle; say how many charges now fall outside its dates.
+  // Payments are left out: they are made after the closing date.
   const outside = await db
-    .selectFrom('ledger_entry')
+    .selectFrom('ledger_entry as e')
+    .innerJoin('financial_transaction as t', 't.id', 'e.transaction_id')
     .select((eb) => eb.fn.countAll<string>().as('count'))
-    .where('workspace_id', '=', workspaceId)
-    .where('card_cycle_id', '=', cycleId)
-    .where((eb) => eb.or([eb('effective_date', '<', startsOn), eb('effective_date', '>', closesOn)]))
+    .where('e.workspace_id', '=', workspaceId)
+    .where('e.card_cycle_id', '=', cycleId)
+    .where('t.transaction_type', '!=', 'CARD_PAYMENT')
+    .where((eb) => eb.or([eb('e.effective_date', '<', startsOn), eb('e.effective_date', '>', closesOn)]))
     .executeTakeFirstOrThrow();
 
   return { id: cycleId, starts_on: startsOn, closes_on: closesOn, due_on: dueOn, entries_outside: Number(outside.count) };

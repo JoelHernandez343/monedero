@@ -53,16 +53,27 @@ function nextDue(previous: string, cadence: string, day: number | null): string 
 
 export interface RecurringRule { starts_on: string; ends_on: string | null; cadence: string; expected_day: number | null }
 
+/** Months between due dates of the cadences that fall on a day of the month. */
+const MONTHS_APART: Record<string, number> = { MONTHLY: 1, YEARLY: 12 };
+
+/**
+ * The first due date of a recurring rule. A monthly or yearly rule with an
+ * expected day starts on the first such day on or after its start (a yearly one
+ * in the month it starts, or that month of the next year).
+ */
+function firstDue(rule: RecurringRule): string {
+  const months = MONTHS_APART[rule.cadence];
+  if (!rule.expected_day || months === undefined) return rule.starts_on;
+  const day = dayOfMonth(rule.starts_on, rule.expected_day);
+  return day >= rule.starts_on ? day : addMonths(day, months, rule.expected_day);
+}
+
 /**
  * Due dates of a recurring rule up to `until`: after the last one it already has,
- * or from its start. A monthly rule with an expected day starts on the first such
- * day on or after its start.
+ * or from its first due date.
  */
 export function recurringDates(rule: RecurringRule, lastDue: string | undefined, until: string): string[] {
-  const first = rule.expected_day && rule.cadence === 'MONTHLY' ? (() => {
-    const day = dayOfMonth(rule.starts_on, rule.expected_day);
-    return day >= rule.starts_on ? day : addMonths(day, 1, rule.expected_day);
-  })() : rule.starts_on;
+  const first = firstDue(rule);
   const end = rule.ends_on && rule.ends_on < until ? rule.ends_on : until;
   const dates: string[] = [];
   for (let due = lastDue ? nextDue(lastDue, rule.cadence, rule.expected_day) : first; due <= end; due = nextDue(due, rule.cadence, rule.expected_day)) {
@@ -109,14 +120,17 @@ export async function syncRecurring(db: Database, workspaceId: string, until: st
       id: uuidv7(), workspace_id: workspaceId, schedule_id: rule.id, sequence_no: start + i + 1,
       due_on: dueOn, expected_amount_atoms: rule.expected_amount_atoms, state: 'SCHEDULED',
     }));
-    // In batches, each its own transaction: a far horizon may hold more rows than DSQL takes at once.
-    for (const batch of batches(rows)) {
-      await db.insertInto('schedule_occurrence')
+    // In batches, each its own transaction: a far horizon may hold more rows than
+    // DSQL takes at once. A concurrent sync may have created some of them, so count
+    // only the rows inserted here.
+    return batches(rows).reduce(async (counted, batch) => {
+      const total = await counted;
+      const [result] = await db.insertInto('schedule_occurrence')
         .values(batch)
         .onConflict((oc) => oc.columns(['schedule_id', 'sequence_no']).doNothing())
         .execute();
-    }
-    return dates.length;
+      return total + Number(result?.numInsertedOrUpdatedRows ?? 0n);
+    }, Promise.resolve(0));
   }));
   return created.reduce((sum, n) => sum + n, 0);
 }

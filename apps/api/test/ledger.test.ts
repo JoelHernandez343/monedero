@@ -5,6 +5,7 @@ import { uuidv7 } from '../src/ids.ts';
 import { imbalance } from '../src/ledger/post-transaction.ts';
 import { newCycleDates } from '../src/ledger/card-cycles.ts';
 import { chargeKey, installmentOccurrences, recurringDates } from '../src/ledger/schedules.ts';
+import { cardShares } from '../src/ledger/cycle-totals.ts';
 
 describe('imbalance', () => {
   test('is zero when debits equal credits', () => {
@@ -61,6 +62,11 @@ describe('recurringDates', () => {
   test('continues after the last occurrence and stops at the end of the rule', () => {
     expect(recurringDates({ ...rule, ends_on: '2027-05-15' }, '2027-03-31', '2027-12-31')).toEqual(['2027-04-30']);
   });
+
+  test('starts a yearly rule on its expected day, this year or the next', () => {
+    expect(recurringDates({ ...rule, cadence: 'YEARLY', expected_day: 25 }, undefined, '2028-12-31')).toEqual(['2027-01-25', '2028-01-25']);
+    expect(recurringDates({ ...rule, cadence: 'YEARLY', expected_day: 10 }, undefined, '2028-12-31')).toEqual(['2028-01-10']);
+  });
 });
 
 describe('newCycleDates', () => {
@@ -84,6 +90,28 @@ describe('installmentOccurrences', () => {
 
   test('charges the first on the purchase date and the next on the first day of each following cycle', () => {
     expect(installmentOccurrences('2027-03-10', 10_000_000n, 3, 5).map((o) => o.dueOn)).toEqual(['2027-03-10', '2027-04-06', '2027-05-06']);
+  });
+});
+
+describe('cardShares', () => {
+  const line = (role: string, amount_atoms: bigint) => ({ role, amount_atoms });
+
+  test('keeps the counterparts of a charge paid by the card alone', () => {
+    const counterparts = [line('EXPENSE', 700n), line('RECEIVABLE', 300n)];
+    expect(cardShares(-1_000n, counterparts)).toEqual(counterparts);
+  });
+
+  test('scales a mixed purchase to what the card paid, leaving the cash out', () => {
+    // 100 of food: 60 on the card, 40 in cash.
+    expect(cardShares(-600_000n, [line('EXPENSE', 1_000_000n), line('ENVELOPE_AVAILABLE', -400_000n)])).toEqual([line('EXPENSE', 600_000n)]);
+    // The last line absorbs the rounding.
+    expect(cardShares(-100n, [line('EXPENSE', 100n), line('EXPENSE', 100n), line('EXPENSE', 100n), line('ENVELOPE_AVAILABLE', -200n)]))
+      .toEqual([line('EXPENSE', 33n), line('EXPENSE', 33n), line('EXPENSE', 34n)]);
+  });
+
+  test('keeps cash that the card paid into, such as a cash withdrawal', () => {
+    const counterparts = [line('ENVELOPE_AVAILABLE', 500n)];
+    expect(cardShares(-500n, counterparts)).toEqual(counterparts);
   });
 });
 

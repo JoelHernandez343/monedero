@@ -1,5 +1,6 @@
 import type { EditTransactionInput } from '@monedero/contract';
 import type { Database } from '../db/client.ts';
+import { isUniqueViolation } from '../db/writes.ts';
 import { uuidv7 } from '../ids.ts';
 import { LedgerError } from './errors.ts';
 import { checkTransaction, findByIdempotencyKey, postTransaction, type PostTransactionInput } from './post-transaction.ts';
@@ -9,8 +10,6 @@ import { completeFinishedPlans } from './plan-status.ts';
 // original on its own date, and the right version is recorded again. What only
 // describes a transaction (description, note, merchant, a line's category, the
 // statement a payment applies to) is edited in place and stamps edited_at.
-
-const isUniqueViolation = (error: unknown) => (error as { code?: string }).code === '23505';
 
 async function findReversal(db: Database, workspaceId: string, originalId: string) {
   return db

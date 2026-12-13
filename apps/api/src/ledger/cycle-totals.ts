@@ -65,28 +65,30 @@ export async function cycleTotals(db: Database, workspaceId: string, cycleIds: r
     .where('e.reality', '=', 'ACTUAL')
     .execute();
   const transactionIds = [...new Set(cardLines.map((line) => line.transaction_id))];
-  const counterparts = transactionIds.length === 0 ? [] : await db
+  // Every line of those transactions, on cycles not asked for too: a charge split
+  // over two cycles must be seen whole even when only one of them is shown.
+  const lines = transactionIds.length === 0 ? [] : await db
     .selectFrom('ledger_entry as e')
     .innerJoin('ledger_account as a', 'a.id', 'e.ledger_account_id')
-    .select(['e.transaction_id', 'e.amount_atoms', 'e.category_id', 'a.role'])
+    .select(['e.transaction_id', 'e.card_cycle_id', 'e.amount_atoms', 'e.category_id', 'a.role'])
     .where('e.workspace_id', '=', workspaceId)
     .where('e.transaction_id', 'in', transactionIds)
-    .where('e.card_cycle_id', 'is', null)
     .execute();
   const { bucketOf, budgeted } = await lineClassifier(db, workspaceId);
-  const counterpartsByTransaction = Map.groupBy(counterparts, (row) => row.transaction_id);
-  const cardLinesByTransaction = Map.groupBy(cardLines, (row) => row.transaction_id);
+  const linesByTransaction = Map.groupBy(lines, (row) => row.transaction_id);
 
   for (const line of cardLines) {
     const cycle = line.card_cycle_id ? totals.get(line.card_cycle_id) : undefined;
     if (!cycle) continue;
+    const all = linesByTransaction.get(line.transaction_id) ?? [];
     if (line.transaction_type === 'CARD_PAYMENT') {
       cycle.payments += line.amount_atoms; // debit to the card: reduces debt
     } else if (line.transaction_type === 'CORRECTION') {
       cycle.prepaid += line.amount_atoms;
-    } else if ((cardLinesByTransaction.get(line.transaction_id) ?? []).length === 1) {
+    } else if (all.filter((other) => other.card_cycle_id !== null).length === 1) {
       // A charge's columns come from its counterpart lines (category or receivable).
-      for (const other of counterpartsByTransaction.get(line.transaction_id) ?? []) {
+      const counterparts = all.filter((other) => other.card_cycle_id === null);
+      for (const other of cardShares(line.amount_atoms, counterparts)) {
         const bucket = bucketOf(other.role, other.category_id);
         cycle[bucket] += other.amount_atoms;
         if (!budgeted(other.category_id)) {
@@ -100,6 +102,30 @@ export async function cycleTotals(db: Database, workspaceId: string, cycleIds: r
     }
   }
   return totals;
+}
+
+/** Lines of a cash account: what pays a purchase together with the card in a mixed one. */
+const CASH_ROLES = new Set(['PHYSICAL_CASH', 'ENVELOPE_AVAILABLE', 'ENVELOPE_RESERVED']);
+
+/**
+ * What of each counterpart line of a charge the card paid. Paid by the card
+ * alone, the counterparts are its columns as they are. Paid partly in cash (a
+ * mixed purchase), the cash lines are left out and the rest is scaled to the
+ * card's part, the last line absorbing the rounding.
+ */
+export function cardShares<T extends { role: string; amount_atoms: bigint }>(cardAtoms: bigint, counterparts: readonly T[]): T[] {
+  const sameSide = (atoms: bigint) => (atoms < 0n) === (cardAtoms < 0n);
+  const cash = counterparts.filter((line) => CASH_ROLES.has(line.role) && sameSide(line.amount_atoms));
+  if (cash.length === 0) return [...counterparts];
+  const charged = counterparts.filter((line) => !cash.includes(line));
+  const total = charged.reduce((sum, line) => sum + line.amount_atoms, 0n);
+  if (total === 0n) return [];
+  const paid = -cardAtoms;
+  const shares = charged.map((line) => ({ ...line, amount_atoms: line.amount_atoms * paid / total }));
+  const last = shares.at(-1);
+  if (!last) return [];
+  const rounding = paid - shares.reduce((sum, line) => sum + line.amount_atoms, 0n);
+  return shares.with(-1, { ...last, amount_atoms: last.amount_atoms + rounding });
 }
 
 /** Everything charged, then what the statement asks for after prepayments (the workbook's L and N). */

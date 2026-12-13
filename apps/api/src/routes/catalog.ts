@@ -5,7 +5,7 @@ import type { Database } from '../db/client.ts';
 import { todayIn } from '../dates.ts';
 import { workspaceTimeZone } from '../workspace.ts';
 import { type Body, money, slug, validator } from '../http.ts';
-import { retryOnConflict } from '../db/writes.ts';
+import { isUniqueViolation, retryOnConflict } from '../db/writes.ts';
 import { uuidv7 } from '../ids.ts';
 import { createCycle, updateCycle } from '../ledger/card-cycles.ts';
 import { LedgerError } from '../ledger/errors.ts';
@@ -75,36 +75,43 @@ export function catalogRoutes(db: Database, workspaceId: string): Hono {
 
     const financialAccountId = uuidv7();
     const ledgerAccountId = uuidv7();
-    await db.transaction().execute(async (trx) => {
-      await trx.insertInto('financial_account').values({
-        id: financialAccountId,
-        workspace_id: workspaceId,
-        owner_party_id: owner.id,
-        account_type: 'CREDIT_CARD',
-        stable_name: input.name,
-        currency: 'MXN',
-        status: 'ACTIVE',
-        credit_limit_atoms: input.creditLimitAtoms ?? null,
-        closing_day: input.closingDay ?? null,
-        payment_window_days: input.paymentWindowDays ?? null,
-      }).execute();
-      await trx.insertInto('ledger_account').values({
-        id: ledgerAccountId,
-        workspace_id: workspaceId,
-        financial_account_id: financialAccountId,
-        code: `liability:card:${slug(input.name)}`,
-        account_class: 'LIABILITY',
-        role: 'CARD_LIABILITY',
-        normal_balance: 'CREDIT',
-      }).execute();
-      if (input.aliases.length > 0) {
-        await trx.insertInto('account_alias')
-          .values(input.aliases.map((a) => ({
-            workspace_id: workspaceId, account_id: financialAccountId, alias: a.alias, source_system: a.sourceSystem,
-          })))
-          .execute();
-      }
-    });
+    try {
+      await db.transaction().execute(async (trx) => {
+        await trx.insertInto('financial_account').values({
+          id: financialAccountId,
+          workspace_id: workspaceId,
+          owner_party_id: owner.id,
+          account_type: 'CREDIT_CARD',
+          stable_name: input.name,
+          currency: 'MXN',
+          status: 'ACTIVE',
+          credit_limit_atoms: input.creditLimitAtoms ?? null,
+          closing_day: input.closingDay ?? null,
+          payment_window_days: input.paymentWindowDays ?? null,
+        }).execute();
+        await trx.insertInto('ledger_account').values({
+          id: ledgerAccountId,
+          workspace_id: workspaceId,
+          financial_account_id: financialAccountId,
+          code: `liability:card:${slug(input.name)}`,
+          account_class: 'LIABILITY',
+          role: 'CARD_LIABILITY',
+          normal_balance: 'CREDIT',
+        }).execute();
+        if (input.aliases.length > 0) {
+          await trx.insertInto('account_alias')
+            .values(input.aliases.map((a) => ({
+              workspace_id: workspaceId, account_id: financialAccountId, alias: a.alias, source_system: a.sourceSystem,
+            })))
+            .execute();
+        }
+      });
+    } catch (error) {
+      // A concurrent request created the same card first.
+      const winner = isUniqueViolation(error) ? await findCard(db, workspaceId, input.name, input.aliases) : undefined;
+      if (winner) return c.json({ ...winner, created: false } satisfies Body<typeof responses.cardCreated>, 200);
+      throw error;
+    }
     return c.json({ financialAccountId, ledgerAccountId, created: true } satisfies Body<typeof responses.cardCreated>, 201);
   }));
 
