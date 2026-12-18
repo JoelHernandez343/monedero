@@ -22,6 +22,13 @@ export interface CardDefinition {
 export const ENVELOPE_COLUMNS = ['C', 'D'] as const;
 export type EnvelopeColumn = (typeof ENVELOPE_COLUMNS)[number];
 
+export interface CheckingStatementsConfig {
+  /** Relative path to the checking statement JSON export (e.g. "nu/debit.json"). */
+  file: string;
+  /** Map from bucket/sub-account prefix (case-insensitive) to a reserved envelope ledger code. */
+  bucketEnvelopes?: Record<string, string>;
+}
+
 export interface WorkbookConfig {
   /** File names in an import folder; default: balance.xlsx and nothing pending. */
   files: {
@@ -45,6 +52,8 @@ export interface WorkbookConfig {
   sharedWith?: string;
   /** Default directory containing exported statement JSON files (overridden by --statements). */
   statementsDir?: string;
+  /** Checking statement JSON overlaying the balance sheet's cash movements. */
+  checkingStatements?: CheckingStatementsConfig;
   /** The parents-balance workbook: what you and someone owe each other, fortnight by fortnight. */
   parents?: ParentsConfig;
 }
@@ -97,7 +106,17 @@ export function configProblems(value: unknown): string[] {
     ]),
     ...(config.sharedWith === undefined || isString(config.sharedWith) ? [] : ['sharedWith must be a party name']),
     ...(config.statementsDir === undefined || isString(config.statementsDir) ? [] : ['statementsDir must be a directory path']),
+    ...(config.checkingStatements === undefined ? [] : checkingStatementsProblems(config.checkingStatements)),
     ...(config.parents === undefined ? [] : parentsProblems(config.parents)),
+  ];
+}
+
+function checkingStatementsProblems(checking: Partial<CheckingStatementsConfig>): string[] {
+  const buckets = checking.bucketEnvelopes ?? {};
+  return [
+    ...(isString(checking.file) ? [] : ['checkingStatements.file must be a relative file path']),
+    ...Object.entries(buckets).flatMap(([name, code]) =>
+      (isString(name) && isString(code) ? [] : [`checkingStatements.bucketEnvelopes.${name} must map to a ledger account code`])),
   ];
 }
 

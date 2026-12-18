@@ -86,9 +86,13 @@ export function planParentsImport(workbook: ParentsWorkbook, plan: ImportPlan, u
   const warnings: Warning[] = workbook.ignored.map((name) => ({ address: `parents!${name}`, message: 'Not a fortnight sheet; skipped' }));
   const imported = periods(workbook.sheets).filter((p) => p.sheet.startsOn <= until);
 
-  // What the debt sheet put on their account, and the balance adjustments that may be payments.
-  const purchases = plan.transactions.filter((tx) => tx.key.includes(':debt!H') && amountOn(tx, receivable) !== undefined);
-  const adjustments = plan.transactions.filter((tx) => tx.key.includes(':balance!E') && (tx.type === 'CASH_EXPENSE' || tx.type === 'INCOME'));
+  // What the debt sheet (or statement overlay) put on their account, and the cash movements that may be payments.
+  const purchases = plan.transactions.filter(
+    (tx) => (tx.key.includes(':debt!H') || tx.key.startsWith('statement:')) && tx.type === 'PURCHASE' && amountOn(tx, receivable) !== undefined,
+  );
+  const adjustments = plan.transactions.filter(
+    (tx) => (tx.key.includes(':balance!E') || tx.key.startsWith('statement:')) && (tx.type === 'CASH_EXPENSE' || tx.type === 'INCOME') && amountOn(tx, available) !== undefined,
+  );
   const recognized = new Map<string, { concept: string; listedOn: string }>(); // purchase key → the sheet row that lists it
   const paid = new Map<string, string>(); // adjustment key → the sheet it paid
   const recorded: PlanTransaction[] = [];

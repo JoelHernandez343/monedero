@@ -172,3 +172,113 @@ export function loadConfiguredStatements(
   });
   return new Map(entries);
 }
+
+// --- Checking statements (e.g. Cuenta Nu, MiCuenta) ---------------------------------
+
+export type CheckingTransactionKind = 'deposit' | 'withdrawal' | 'internal_transfer' | 'info';
+
+export interface CheckingStatementTransaction {
+  date: string;
+  description: string;
+  kind: CheckingTransactionKind;
+  amount: StatementMoney;
+  bucket?: string;
+}
+
+export interface CheckingStatement {
+  sourceFile: string;
+  periodStart: string;
+  periodEnd: string;
+  statementDate: string;
+  summary: {
+    openingBalance: StatementMoney;
+    totalDeposits: StatementMoney;
+    totalWithdrawals: StatementMoney;
+    interestEarned?: StatementMoney;
+    fees?: StatementMoney;
+    closingBalance: StatementMoney;
+  };
+  transactions: CheckingStatementTransaction[];
+  reconciliation: { ok: boolean; warnings: string[] };
+}
+
+export interface CheckingStatementFile {
+  schemaVersion: 1;
+  bank: string;
+  account: string;
+  accountType: 'checking';
+  currency: 'MXN';
+  statements: CheckingStatement[];
+}
+
+function parseCheckingTxKind(value: unknown, where: string): CheckingTransactionKind {
+  const kind = requireString(value, where);
+  if (kind === 'deposit' || kind === 'withdrawal' || kind === 'internal_transfer' || kind === 'info') {
+    return kind;
+  }
+  throw new Error(`${where}: unknown checking transaction kind "${kind}"`);
+}
+
+function parseCheckingTransaction(value: unknown, where: string): CheckingStatementTransaction {
+  const obj = requireRecord(value, where);
+  const bucket = obj.bucket === undefined ? undefined : requireString(obj.bucket, `${where}.bucket`);
+  return {
+    date: requireIsoDate(obj.date, `${where}.date`),
+    description: requireString(obj.description, `${where}.description`),
+    kind: parseCheckingTxKind(obj.kind, `${where}.kind`),
+    amount: parseMoney(obj.amount, `${where}.amount`),
+    ...(bucket !== undefined ? { bucket } : {}),
+  };
+}
+
+function parseCheckingStatement(value: unknown, where: string): CheckingStatement {
+  const obj = requireRecord(value, where);
+  const summary = requireRecord(obj.summary, `${where}.summary`);
+  const rec = requireRecord(obj.reconciliation, `${where}.reconciliation`);
+  if (!Array.isArray(obj.transactions)) throw new Error(`${where}.transactions: expected an array`);
+  if (typeof rec.ok !== 'boolean' || !Array.isArray(rec.warnings)) {
+    throw new Error(`${where}.reconciliation: expected ok and warnings`);
+  }
+
+  return {
+    sourceFile: requireString(obj.sourceFile, `${where}.sourceFile`),
+    periodStart: requireIsoDate(obj.periodStart, `${where}.periodStart`),
+    periodEnd: requireIsoDate(obj.periodEnd, `${where}.periodEnd`),
+    statementDate: requireIsoDate(obj.statementDate, `${where}.statementDate`),
+    summary: {
+      openingBalance: parseMoney(summary.openingBalance, `${where}.summary.openingBalance`),
+      totalDeposits: parseMoney(summary.totalDeposits, `${where}.summary.totalDeposits`),
+      totalWithdrawals: parseMoney(summary.totalWithdrawals, `${where}.summary.totalWithdrawals`),
+      ...(summary.interestEarned !== undefined ? { interestEarned: parseMoney(summary.interestEarned, `${where}.summary.interestEarned`) } : {}),
+      ...(summary.fees !== undefined ? { fees: parseMoney(summary.fees, `${where}.summary.fees`) } : {}),
+      closingBalance: parseMoney(summary.closingBalance, `${where}.summary.closingBalance`),
+    },
+    transactions: obj.transactions.map((tx, i) => parseCheckingTransaction(tx, `${where}.transactions[${i}]`)),
+    reconciliation: {
+      ok: rec.ok,
+      warnings: rec.warnings.map((w, i) => requireString(w, `${where}.reconciliation.warnings[${i}]`)),
+    },
+  };
+}
+
+export function parseCheckingStatements(raw: unknown, sourceLabel: string = 'checking-statements'): CheckingStatementFile {
+  const obj = requireRecord(raw, sourceLabel);
+  if (obj.schemaVersion !== 1) throw new Error(`${sourceLabel}: unsupported schemaVersion`);
+  if (obj.accountType !== 'checking') throw new Error(`${sourceLabel}: expected accountType "checking"`);
+  if (obj.currency !== 'MXN') throw new Error(`${sourceLabel}: expected currency "MXN"`);
+  if (!Array.isArray(obj.statements)) throw new Error(`${sourceLabel}.statements: expected an array`);
+
+  return {
+    schemaVersion: 1,
+    bank: requireString(obj.bank, `${sourceLabel}.bank`),
+    account: requireString(obj.account, `${sourceLabel}.account`),
+    accountType: 'checking',
+    currency: 'MXN',
+    statements: obj.statements.map((stmt, i) => parseCheckingStatement(stmt, `${sourceLabel}.statements[${i}]`)),
+  };
+}
+
+export function readCheckingStatements(filePath: string): CheckingStatementFile {
+  const raw: unknown = JSON.parse(readFileSync(filePath, 'utf8'));
+  return parseCheckingStatements(raw, filePath);
+}

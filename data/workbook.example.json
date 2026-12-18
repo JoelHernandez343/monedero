@@ -13,6 +13,12 @@
     "receivable": "asset:receivable:sam"
   },
   "sharedWith": "Sam",
+  "checkingStatements": {
+    "file": "bank_a/debit.json",
+    "bucketEnvelopes": {
+      "savings": "asset:cash:debit:savings"
+    }
+  },
   "parents": {
     "file": "parents_balance.xlsx",
     "party": "Sam",
