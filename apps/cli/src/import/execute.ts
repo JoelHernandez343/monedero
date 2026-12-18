@@ -163,6 +163,7 @@ export async function executePlan(plan: ImportPlan, onProgress: (progress: Impor
       amountAtoms: String(line.amountAtoms),
       ...(line.category ? { categoryId: lookup(categoryToId, line.category, 'category') } : {}),
       ...(line.cycle ? { cardCycleId: lookup(cycles, `${line.cycle.card}|${line.cycle.closesOn}`, 'card cycle') } : {}),
+      ...(line.externalRef ? { externalRef: line.externalRef } : {}),
     })),
     ...(tx.fulfills ? { fulfillsOccurrenceId: lookup(occurrences, `${tx.fulfills.scheduleKey}|${tx.fulfills.sequenceNo}`, 'scheduled occurrence') } : {}),
   });

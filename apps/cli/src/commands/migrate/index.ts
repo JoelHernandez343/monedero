@@ -8,10 +8,12 @@ import { importWorkbook, renderImport } from './import.ts';
 // The spreadsheet migration: temporary, and removed once the workbooks retire.
 
 const usage = `Usage:
-  monedero migrate import <folder> [--dry-run] [--until YYYY-MM-DD] [--json]
-      Imports the balance workbook of a folder into the API. Each amount inside a
-      formula becomes its own transaction, keyed by its source cell, so importing
-      again changes nothing. Rows after --until (default: today) are plans.
+  monedero migrate import <folder> [--statements <dir>] [--dry-run] [--until YYYY-MM-DD] [--json]
+      Imports the balance workbook of a folder into the API. When --statements
+      (or statementsDir in workbook.json) is set, card cycles with a statement JSON
+      use the bank's real dates, merchants, amounts, and external references while
+      inheriting category and receivable hints from the workbook. Rows after --until
+      (default: today) are plans.
   monedero migrate compare <folder> [--until YYYY-MM-DD] [--all] [--json]
       Compares every card cycle and fortnight of the workbook with the API; shows
       only what differs unless --all.
@@ -25,13 +27,18 @@ export const migrate: Command = {
   async run([subcommand, ...args], output) {
     switch (subcommand) {
       case 'import': {
-        const { values, positionals } = parse(args, { 'dry-run': { type: 'boolean' }, until: { type: 'string' } }, usage);
+        const { values, positionals } = parse(args, {
+          'dry-run': { type: 'boolean' },
+          until: { type: 'string' },
+          statements: { type: 'string' },
+        }, usage);
         const folder = required(positionals[0], 'the workbook folder', usage);
         // Progress is for people watching a terminal; JSON callers only want the result.
         const progress = output.json ? undefined : progressPrinter();
         const report = await importWorkbook(folder, {
           dryRun: values['dry-run'] ?? false,
           until: dateOption(values.until, '--until') ?? today(),
+          ...(values.statements ? { statementsDir: values.statements } : {}),
         }, progress ? ({ stage, done, total }) => progress.update(stage, done, total) : undefined);
         progress?.end();
         emit(report, output, renderImport);

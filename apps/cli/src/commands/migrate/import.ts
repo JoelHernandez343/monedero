@@ -1,9 +1,11 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { executePlan, type ImportProgress, type ImportResult } from '../../import/execute.ts';
-import { workbookConfig } from '../../import/config.ts';
+import { cards as cardDefinitions, workbookConfig } from '../../import/config.ts';
 import { planBalanceImport, type ImportPlan } from '../../import/plan.ts';
 import { type ParentsReport, planParentsImport } from '../../import/parents-plan.ts';
+import { planStatementsOverlay, type StatementsOverlayReport } from '../../import/statements-plan.ts';
+import { loadConfiguredStatements } from '../../import/statements-reader.ts';
 import { readParentsWorkbook } from '../../workbook/parents-workbook.ts';
 import { formatAtoms } from '../../money.ts';
 import { readBalanceWorkbook } from '../../workbook/balance-workbook.ts';
@@ -23,14 +25,31 @@ export function balanceWorkbookPath(dir: string): string {
   return path;
 }
 
-/** The import plan of a folder: the balance workbook, and the parents workbook when it is configured and there. */
-export async function loadPlan(dir: string, until: string): Promise<{ plan: ImportPlan; parents: ParentsReport | undefined }> {
-  const plan = planBalanceImport(await readBalanceWorkbook(balanceWorkbookPath(dir)), until);
-  const { parents, accounts } = workbookConfig();
+/** The import plan of a folder: balance workbook, optional statement JSON overlay, and parents workbook. */
+export async function loadPlan(
+  dir: string,
+  until: string,
+  statementsDir?: string,
+): Promise<{ plan: ImportPlan; statements: StatementsOverlayReport | undefined; parents: ParentsReport | undefined }> {
+  const config = workbookConfig();
+  let plan = planBalanceImport(await readBalanceWorkbook(balanceWorkbookPath(dir)), until);
+
+  const resolvedStatementsDir = statementsDir ?? config.statementsDir;
+  let statements: StatementsOverlayReport | undefined;
+  if (resolvedStatementsDir) {
+    const loaded = loadConfiguredStatements(cardDefinitions(), resolvedStatementsDir);
+    if (loaded.size > 0) {
+      const overlaid = planStatementsOverlay(plan, loaded, cardDefinitions(), until, config.accounts.receivable);
+      plan = overlaid.plan;
+      statements = overlaid.report;
+    }
+  }
+
+  const { parents, accounts } = config;
   const parentsPath = parents ? findWorkbook(dir, parents.file) : undefined;
-  if (!parents || !parentsPath) return { plan, parents: undefined };
+  if (!parents || !parentsPath) return { plan, statements, parents: undefined };
   const result = planParentsImport(await readParentsWorkbook(parentsPath), plan, until, parents, accounts.receivable, accounts.available);
-  return { plan: result.plan, parents: result.report };
+  return { plan: result.plan, statements, parents: result.report };
 }
 
 /** What an import found in the workbook and, unless it was a dry run, what it created. */
@@ -53,6 +72,8 @@ export interface ImportReport {
   };
   /** Other workbooks in the folder that a later importer will read. */
   pendingWorkbooks: string[];
+  /** What the statement JSON overlay replaced or added, when configured. */
+  statements?: StatementsOverlayReport;
   /** What the parents workbook added, when it was imported. */
   parents?: ParentsReport;
   result?: ImportResult;
@@ -80,10 +101,10 @@ function planSummary(plan: ImportPlan): ImportReport['plan'] {
 /** Plans the import of a workbook folder and, unless `dryRun`, sends it to the API. */
 export async function importWorkbook(
   dir: string,
-  options: { dryRun: boolean; until: string },
+  options: { dryRun: boolean; until: string; statementsDir?: string },
   onProgress: (progress: ImportProgress) => void = () => {},
 ): Promise<ImportReport> {
-  const { plan, parents } = await loadPlan(dir, options.until);
+  const { plan, statements, parents } = await loadPlan(dir, options.until, options.statementsDir);
   const { files } = workbookConfig();
   const report: ImportReport = {
     workbook: files.balance,
@@ -91,9 +112,29 @@ export async function importWorkbook(
     dryRun: options.dryRun,
     plan: planSummary(plan),
     pendingWorkbooks: files.pending.filter((name) => findWorkbook(dir, name)),
+    ...(statements ? { statements } : {}),
     ...(parents ? { parents } : {}),
   };
   return options.dryRun ? report : { ...report, result: await executePlan(plan, onProgress) };
+}
+
+function statementsLines(s: StatementsOverlayReport): string[] {
+  return [
+    '',
+    `  Statement JSONs: ${s.cards.join(', ')}`,
+    `    Cycles replaced from statements                  ${String(s.cyclesReplaced).padStart(5)}`,
+    `    Cycles added beyond workbook                     ${String(s.cyclesAdded).padStart(5)}`,
+    `    Cycles kept from workbook (no statement yet)     ${String(s.cyclesKeptFromWorkbook).padStart(5)}`,
+    `    Statement transactions                           ${String(s.transactionsFromStatements).padStart(5)}`,
+    `    Workbook hints matched (receivable / cat / MSI)  ${s.matchedReceivables} / ${s.matchedCategories} / ${s.matchedInstallments}`,
+    ...(s.cycleDiffs.length > 0
+      ? [
+          `    Cycles differing from workbook debt (${s.cycleDiffs.length}):`,
+          ...s.cycleDiffs.slice(0, 15).map((d) =>
+            `      ${d.card.padEnd(18)} ${d.closesOn}  stmt ${formatAtoms(d.statementNetAtoms)} vs wb ${formatAtoms(d.workbookNetAtoms)} (diff ${formatAtoms(d.diffAtoms)})`),
+        ]
+      : []),
+  ];
 }
 
 function parentsLines(p: ParentsReport): string[] {
@@ -125,6 +166,7 @@ export function renderImport(report: ImportReport): string {
     ...(plan.warnings.length > 0
       ? ['', `  Warnings (${plan.warnings.length}):`, ...plan.warnings.map((w) => `    ${w.address.padEnd(14)} ${w.message}`)]
       : []),
+    ...(report.statements ? statementsLines(report.statements) : []),
     ...(report.parents ? parentsLines(report.parents) : []),
     ...(report.pendingWorkbooks.length > 0 ? ['', `  ${report.pendingWorkbooks.join(' and ')}: not imported yet (a later importer will read them).`] : []),
     '',

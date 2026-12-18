@@ -14,6 +14,8 @@ export interface CardDefinition {
   paymentWindowDays: number;
   /** Names used for this card in the workbook. */
   workbookNames: string[];
+  /** Relative path to this card's statement JSON export (e.g. "banamex/gold.json"). */
+  statementsFile?: string;
 }
 
 /** Balance sheet columns that hold reserved envelopes (the rest is fixed by the format). */
@@ -41,6 +43,8 @@ export interface WorkbookConfig {
   };
   /** Party that pays half of the fixed charges marked as shared. */
   sharedWith?: string;
+  /** Default directory containing exported statement JSON files (overridden by --statements). */
+  statementsDir?: string;
   /** The parents-balance workbook: what you and someone owe each other, fortnight by fortnight. */
   parents?: ParentsConfig;
 }
@@ -68,7 +72,8 @@ function isCard(value: unknown): value is CardDefinition {
     && isString(card.name)
     && isPositiveInteger(card.limitMxn)
     && isPositiveInteger(card.paymentWindowDays)
-    && Array.isArray(card.workbookNames) && card.workbookNames.every(isString);
+    && Array.isArray(card.workbookNames) && card.workbookNames.every(isString)
+    && (card.statementsFile === undefined || isString(card.statementsFile));
 }
 
 /** Problems in a parsed config, as readable messages; empty when it is valid. */
@@ -91,6 +96,7 @@ export function configProblems(value: unknown): string[] {
       ...(isString(code) ? [] : [`accounts.envelopes.${column} must be a ledger account code`]),
     ]),
     ...(config.sharedWith === undefined || isString(config.sharedWith) ? [] : ['sharedWith must be a party name']),
+    ...(config.statementsDir === undefined || isString(config.statementsDir) ? [] : ['statementsDir must be a directory path']),
     ...(config.parents === undefined ? [] : parentsProblems(config.parents)),
   ];
 }

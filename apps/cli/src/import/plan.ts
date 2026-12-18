@@ -13,11 +13,12 @@ export interface PlanLine {
   amountAtoms: bigint;
   category?: string;
   cycle?: { card: string; closesOn: string };
+  externalRef?: string;
 }
 
 export interface PlanTransaction {
   key: string;
-  type: 'OPENING_BALANCE' | 'PURCHASE' | 'INCOME' | 'CASH_EXPENSE' | 'ENVELOPE_TRANSFER' | 'CARD_PAYMENT' | 'CORRECTION'
+  type: 'OPENING_BALANCE' | 'PURCHASE' | 'REFUND' | 'INCOME' | 'CASH_EXPENSE' | 'ENVELOPE_TRANSFER' | 'CARD_PAYMENT' | 'CORRECTION'
     | 'OBLIGATION_RECOGNITION' | 'SETTLEMENT' | 'REIMBURSEMENT';
   effectiveDate: string;
   description: string;
