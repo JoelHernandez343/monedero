@@ -61,6 +61,7 @@ export async function loadPlan(
           until,
           config.accounts.available,
           config.checkingStatements.bucketEnvelopes,
+          cardDefinitions(),
         );
         plan = overlaid.plan;
         checking = overlaid.report;

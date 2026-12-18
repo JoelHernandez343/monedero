@@ -1,4 +1,5 @@
-import { ACCOUNT, SOURCE, type ImportPlan, type PlanTransaction } from './plan.ts';
+import { ACCOUNT, SOURCE, type ImportPlan, type PlanCycle, type PlanTransaction } from './plan.ts';
+import type { CardDefinition } from './config.ts';
 import type { CheckingStatementFile } from './statements-reader.ts';
 
 // Overlays a checking statement JSON (e.g. Cuenta Nu) onto the balance sheet's cash side.
@@ -75,6 +76,50 @@ function takeMatchingPaymentHint(
   return matched;
 }
 
+function matchCardByDescription(description: string, cardDefs: readonly CardDefinition[]): string | undefined {
+  const lower = description.toLowerCase();
+  const found = cardDefs.find((card) =>
+    (card.paymentMatchers ?? []).some((matcher) => lower.includes(matcher.toLowerCase())),
+  );
+  return found?.name;
+}
+
+function buildCyclePendingMap(transactions: readonly PlanTransaction[]): Map<string, bigint> {
+  const pending = new Map<string, bigint>();
+  for (const tx of transactions) {
+    for (const line of tx.lines) {
+      if (!('card' in line.account) || !line.cycle) continue;
+      const key = `${line.cycle.card}|${line.cycle.closesOn}`;
+      pending.set(key, (pending.get(key) ?? 0n) - line.amountAtoms);
+    }
+  }
+  return pending;
+}
+
+/**
+ * Picks the cycle a card payment applies to:
+ * 1. Latest closed cycle (`closesOn <= date`) that still has a positive balance due;
+ * 2. Else an open cycle containing `date` (mid-cycle prepayment);
+ * 3. Else the latest closed cycle, or the card's first cycle.
+ */
+function pickCycleForPayment(
+  cardName: string,
+  date: string,
+  cycles: readonly PlanCycle[],
+  cyclePending: ReadonlyMap<string, bigint>,
+): PlanCycle | undefined {
+  const cardCycles = cycles.filter((c) => c.card === cardName).toSorted((a, b) => a.closesOn.localeCompare(b.closesOn));
+  if (cardCycles.length === 0) return undefined;
+
+  const closedUnpaid = cardCycles.findLast((c) => c.closesOn <= date && (cyclePending.get(`${cardName}|${c.closesOn}`) ?? 0n) > 0n);
+  if (closedUnpaid) return closedUnpaid;
+
+  const openContaining = cardCycles.find((c) => c.startsOn <= date && date <= c.closesOn);
+  if (openContaining) return openContaining;
+
+  return cardCycles.findLast((c) => c.closesOn <= date) ?? cardCycles[0];
+}
+
 /**
  * Overlays a checking account's statement JSON onto `plan`.
  * Replaces workbook `balance!` cash transactions inside `[firstStart, lastEnd]` with
@@ -86,6 +131,7 @@ export function planCheckingOverlay(
   until: string,
   availableAccountCode: string,
   bucketEnvelopes: Readonly<Record<string, string>> = {},
+  cardDefs: readonly CardDefinition[] = [],
 ): { plan: ImportPlan; report: CheckingOverlayReport | undefined } {
   const statements = file.statements
     .filter((s) => s.periodEnd <= until)
@@ -119,6 +165,7 @@ export function planCheckingOverlay(
   );
   const workbookCashReplaced = plan.transactions.length - keptTransactions.length;
   const workbookCashKept = keptTransactions.filter(isWorkbookBalanceCashTx).length;
+  const cyclePending = buildCyclePendingMap(keptTransactions);
 
   let deposits = 0;
   let withdrawals = 0;
@@ -182,8 +229,34 @@ export function planCheckingOverlay(
       }
 
       const absAtoms = tx.amount.atoms < 0n ? -tx.amount.atoms : tx.amount.atoms;
+      const matchedCardName = matchCardByDescription(tx.description, cardDefs);
+      if (matchedCardName) {
+        const cycle = pickCycleForPayment(matchedCardName, tx.date, plan.cycles, cyclePending);
+        if (cycle) {
+          const cycleKey = `${matchedCardName}|${cycle.closesOn}`;
+          cyclePending.set(cycleKey, (cyclePending.get(cycleKey) ?? 0n) - absAtoms);
+          cardPaymentsMatched++;
+          return [{
+            key,
+            type: 'CARD_PAYMENT',
+            effectiveDate: tx.date,
+            description: tx.description,
+            lines: [
+              {
+                account: { card: matchedCardName },
+                amountAtoms: absAtoms,
+                cycle: { card: matchedCardName, closesOn: cycle.closesOn },
+              },
+              { account: available, amountAtoms: -absAtoms, externalRef },
+            ],
+          }];
+        }
+      }
+
       const paymentHint = takeMatchingPaymentHint(paymentHints, tx.date, absAtoms);
       if (paymentHint) {
+        const cycleKey = `${paymentHint.card}|${paymentHint.closesOn}`;
+        cyclePending.set(cycleKey, (cyclePending.get(cycleKey) ?? 0n) - absAtoms);
         cardPaymentsMatched++;
         return [{
           key,

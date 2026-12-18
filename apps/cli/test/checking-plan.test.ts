@@ -125,4 +125,73 @@ describe('planCheckingOverlay', () => {
     const yieldTx = plan.transactions.find((t) => t.type === 'YIELD');
     expect(yieldTx?.lines[0]?.amountAtoms).toBe(1_205_000n);
   });
+
+  it('matches split card payments and mid-cycle prepayments using card paymentMatchers', () => {
+    const file = parseCheckingStatements({
+      schemaVersion: 1,
+      bank: 'acme',
+      account: 'debit',
+      accountType: 'checking',
+      currency: 'MXN',
+      statements: [
+        {
+          sourceFile: '2026_11.pdf',
+          periodStart: '2026-11-01',
+          periodEnd: '2026-11-30',
+          statementDate: '2026-11-30',
+          summary: {
+            openingBalance: makeMoney(10000),
+            totalDeposits: makeMoney(0),
+            totalWithdrawals: makeMoney(6000),
+            closingBalance: makeMoney(4000),
+          },
+          transactions: [
+            // Split payment #1 and #2 paying the closed 2026-11-03 cycle ($5,000 debt)
+            { date: '2026-11-10', description: 'Transferencia SPEI A la cuenta 000000000000001111', kind: 'withdrawal', amount: makeMoney(-2000) },
+            { date: '2026-11-12', description: 'Transferencia SPEI A la cuenta 000000000000001111', kind: 'withdrawal', amount: makeMoney(-3000) },
+            // Mid-cycle prepayment after closed cycle is paid -> lands on open 2026-12-03 cycle
+            { date: '2026-11-20', description: 'Transferencia SPEI A la cuenta 000000000000001111', kind: 'withdrawal', amount: makeMoney(-1000) },
+          ],
+          reconciliation: { ok: true, warnings: [] },
+        },
+      ],
+    });
+
+    const planWithDebt: ImportPlan = {
+      cards: [{ name: 'Card A', aliases: ['A'], limitAtoms: 100_000_000n, closingDay: 3, paymentWindowDays: 20 }],
+      cycles: [
+        { card: 'Card A', startsOn: '2026-10-04', closesOn: '2026-11-03', dueOn: '2026-11-23' },
+        { card: 'Card A', startsOn: '2026-11-04', closesOn: '2026-12-03', dueOn: '2026-12-23' },
+      ],
+      schedules: [],
+      transactions: [
+        {
+          key: 'statement:acme:card_a:2026-11-03#1',
+          type: 'PURCHASE',
+          effectiveDate: '2026-10-15',
+          description: 'Purchase',
+          lines: [
+            { account: ACCOUNT.expense, amountAtoms: 50_000_000n, category: 'GENERAL' },
+            { account: { card: 'Card A' }, amountAtoms: -50_000_000n, cycle: { card: 'Card A', closesOn: '2026-11-03' } },
+          ],
+        },
+      ],
+      warnings: [],
+      skipped: { futureDebtRows: 0, futureBalanceRows: 0, otherPeoplesFixedCharges: 0 },
+    };
+
+    const { plan, report } = planCheckingOverlay(
+      planWithDebt,
+      file,
+      '2026-12-31',
+      'asset:cash:debit:available',
+      {},
+      [{ name: 'Card A', limitMxn: 10000, paymentWindowDays: 20, workbookNames: ['A'], paymentMatchers: ['000000000000001111'] }],
+    );
+
+    expect(report?.cardPaymentsMatched).toBe(3);
+    expect(report?.withdrawals).toBe(0);
+    const payments = plan.transactions.filter((t) => t.type === 'CARD_PAYMENT');
+    expect(payments.map((p) => p.lines[0]?.cycle?.closesOn)).toEqual(['2026-11-03', '2026-11-03', '2026-12-03']);
+  });
 });

@@ -16,6 +16,8 @@ export interface CardDefinition {
   workbookNames: string[];
   /** Relative path to this card's statement JSON export (e.g. "banamex/gold.json"). */
   statementsFile?: string;
+  /** Case-insensitive substrings identifying payments to this card in checking statements (e.g. CLABE or label). */
+  paymentMatchers?: string[];
 }
 
 /** Balance sheet columns that hold reserved envelopes (the rest is fixed by the format). */
@@ -82,7 +84,8 @@ function isCard(value: unknown): value is CardDefinition {
     && isPositiveInteger(card.limitMxn)
     && isPositiveInteger(card.paymentWindowDays)
     && Array.isArray(card.workbookNames) && card.workbookNames.every(isString)
-    && (card.statementsFile === undefined || isString(card.statementsFile));
+    && (card.statementsFile === undefined || isString(card.statementsFile))
+    && (card.paymentMatchers === undefined || (Array.isArray(card.paymentMatchers) && card.paymentMatchers.every(isString)));
 }
 
 /** Problems in a parsed config, as readable messages; empty when it is valid. */

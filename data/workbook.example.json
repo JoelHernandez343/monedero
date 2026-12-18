@@ -4,7 +4,7 @@
     "pending": ["purchases.xlsx"]
   },
   "cards": [
-    { "name": "Card A", "limitMxn": 10000, "paymentWindowDays": 20, "workbookNames": ["A"], "statementsFile": "bank_a/card_a.json" },
+    { "name": "Card A", "limitMxn": 10000, "paymentWindowDays": 20, "workbookNames": ["A"], "statementsFile": "bank_a/card_a.json", "paymentMatchers": ["Payment to Card A"] },
     { "name": "Card B", "limitMxn": 20000, "paymentWindowDays": 20, "workbookNames": ["B", "Card B"] }
   ],
   "accounts": {
