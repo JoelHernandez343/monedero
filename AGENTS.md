@@ -52,9 +52,13 @@ Single tests:
   loops with mutable state, unless it costs meaningful performance.
 - Prefer `const`. Use `let` only when it is reasonably necessary and the functional
   alternative would be harder to understand.
-- Use modern array methods (`map`, `filter`, `flatMap`, `reduce`, `find`, `findLast`,
-  `some`, `every`, `at`, `toSorted`, `toReversed`, `Object.groupBy`, `Map.groupBy`, …)
-  over manual loops and index bookkeeping.
+- Build arrays declaratively (`map`, `filter`, `flatMap`, `find`, `findLast`, `some`, `every`,
+  `at`, `toSorted`, `toReversed`, `Object.groupBy`, `Map.groupBy`, and conditional spreads
+  `[...(cond ? [x] : [])]`) instead of `const out = []; for (...) out.push(...)` or mutable
+  counters. Keep `for` loops only when state genuinely carries across iterations (parsers/scanners,
+  hot numeric/buffer loops) or when a `reduce` would be harder to read.
+- Before finishing or committing, do a quick style pass over your diff to replace avoidable
+  `for` + `.push()` loops and mutable accumulators with simpler declarative expressions.
 
 ## Architecture
 
