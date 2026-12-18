@@ -146,7 +146,7 @@ export async function editTransaction(db: Database, workspaceId: string, id: str
   const entries = await db
     .selectFrom('ledger_entry as e')
     .innerJoin('ledger_account as a', 'a.id', 'e.ledger_account_id')
-    .select(['e.id', 'e.line_no', 'e.category_id', 'a.account_class', 'a.role', 'a.financial_account_id'])
+    .select(['e.id', 'e.line_no', 'e.category_id', 'e.external_ref', 'a.account_class', 'a.role', 'a.financial_account_id'])
     .where('e.workspace_id', '=', workspaceId)
     .where('e.transaction_id', '=', id)
     .execute();
@@ -170,7 +170,10 @@ export async function editTransaction(db: Database, workspaceId: string, id: str
         .where('account_id', '=', entry.financial_account_id!).executeTakeFirst();
       if (!cycle) throw new LedgerError('INVALID_EDIT', 'That cycle is not a cycle of the paid card');
     }
-    return { entryId: entry.id, line };
+    if (line.externalRef !== undefined && entry.external_ref !== null && entry.external_ref !== line.externalRef) {
+      throw new LedgerError('INVALID_EDIT', `Line ${line.lineNo} already has an external reference; it can only be set once`);
+    }
+    return { entryId: entry.id, currentExternalRef: entry.external_ref, line };
   }));
 
   if (input.fulfillsOccurrenceId) {
@@ -203,11 +206,15 @@ export async function editTransaction(db: Database, workspaceId: string, id: str
         .executeTakeFirst();
       if (linked.numUpdatedRows !== 1n) throw new LedgerError('OCCURRENCE_NOT_SCHEDULED', 'That occurrence is not pending');
     }
-    for (const { entryId, line } of changes.filter(({ line }) => line.categoryId !== undefined || line.cardCycleId !== undefined)) {
+    for (const { entryId, currentExternalRef, line } of changes.filter(({ line }) =>
+      line.categoryId !== undefined || line.cardCycleId !== undefined || line.externalRef !== undefined)) {
+      const setExternalRef = line.externalRef !== undefined && currentExternalRef === null;
+      if (line.categoryId === undefined && line.cardCycleId === undefined && !setExternalRef) continue;
       await trx.updateTable('ledger_entry')
         .set({
           ...(line.categoryId !== undefined ? { category_id: line.categoryId } : {}),
           ...(line.cardCycleId !== undefined ? { card_cycle_id: line.cardCycleId } : {}),
+          ...(setExternalRef ? { external_ref: line.externalRef } : {}),
         })
         .where('workspace_id', '=', workspaceId)
         .where('id', '=', entryId)

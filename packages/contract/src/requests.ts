@@ -106,6 +106,8 @@ export const editTransaction = z
       categoryId: id.optional(),
       /** Only for a card payment's card line: the statement it pays. */
       cardCycleId: id.optional(),
+      /** Reconciliation metadata: bank reference or deterministic statement fingerprint (set once, from null). */
+      externalRef: z.string().min(1).optional(),
     })).default([]),
   })
   .refine((e) => e.description !== undefined || e.note !== undefined || e.merchantPartyId !== undefined || e.fulfillsOccurrenceId !== undefined
