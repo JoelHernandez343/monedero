@@ -80,11 +80,14 @@ function extractHints(txs: readonly PlanTransaction[], receivableAccountCode: st
   });
 }
 
-function netWorkbookDebtAtoms(txs: readonly PlanTransaction[]): bigint {
-  return txs.reduce((sum, tx) => {
+function workbookDebtTotals(txs: readonly PlanTransaction[]): { withPrepaid: bigint; purchasesOnly: bigint } {
+  const cardAmount = (tx: PlanTransaction) => {
     const cardLine = tx.lines.find((line) => 'card' in line.account);
-    return sum + (cardLine ? -cardLine.amountAtoms : 0n);
-  }, 0n);
+    return cardLine ? -cardLine.amountAtoms : 0n;
+  };
+  const withPrepaid = txs.reduce((sum, tx) => sum + cardAmount(tx), 0n);
+  const purchasesOnly = txs.filter((tx) => tx.type === 'PURCHASE').reduce((sum, tx) => sum + cardAmount(tx), 0n);
+  return { withPrepaid, purchasesOnly };
 }
 
 function takeHint(pool: WorkbookHint[], predicate: (hint: WorkbookHint) => boolean): WorkbookHint | undefined {
@@ -279,7 +282,7 @@ export function planStatementsOverlay(
       replacementCycles.set(`${cardName}|${stmt.periodEnd}`, newCycle);
 
       const hints: WorkbookHint[] = [];
-      let workbookNetAtoms: bigint | undefined;
+      let workbookTotals: { withPrepaid: bigint; purchasesOnly: bigint } | undefined;
 
       if (matchedCycle) {
         const oldKey = `${matchedCycle.card}|${matchedCycle.closesOn}`;
@@ -289,7 +292,7 @@ export function planStatementsOverlay(
         }
         const wbTxs = workbookDebtByCycle.get(oldKey) ?? [];
         hints.push(...extractHints(wbTxs, receivableAccountCode));
-        workbookNetAtoms = netWorkbookDebtAtoms(wbTxs);
+        workbookTotals = workbookDebtTotals(wbTxs);
         cyclesReplaced++;
       } else {
         cyclesAdded++;
@@ -301,16 +304,20 @@ export function planStatementsOverlay(
       matchedCategories += built.matchedCategories;
       matchedInstallments += built.matchedInstallments;
 
-      if (workbookNetAtoms !== undefined) {
-        const diffAtoms = built.statementNetAtoms - workbookNetAtoms;
-        // Ignore sub-centavo Excel rounding noise (< 1 cent = 100 atoms).
-        if (diffAtoms >= 100n || diffAtoms <= -100n) {
+      if (workbookTotals !== undefined) {
+        const diffWithPrepaid = built.statementNetAtoms - workbookTotals.withPrepaid;
+        const diffPurchasesOnly = built.statementNetAtoms - workbookTotals.purchasesOnly;
+        const abs = (n: bigint) => (n < 0n ? -n : n);
+        // debt!M holds both mid-cycle prepayments and refunds: match if either total agrees within 1 cent.
+        if (abs(diffWithPrepaid) >= 100n && abs(diffPurchasesOnly) >= 100n) {
+          const closerDiff = abs(diffPurchasesOnly) < abs(diffWithPrepaid) ? diffPurchasesOnly : diffWithPrepaid;
+          const closerWb = abs(diffPurchasesOnly) < abs(diffWithPrepaid) ? workbookTotals.purchasesOnly : workbookTotals.withPrepaid;
           cycleDiffs.push({
             card: cardName,
             closesOn: stmt.periodEnd,
             statementNetAtoms: built.statementNetAtoms,
-            workbookNetAtoms,
-            diffAtoms,
+            workbookNetAtoms: closerWb,
+            diffAtoms: closerDiff,
           });
         }
       }
