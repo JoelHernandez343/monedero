@@ -153,6 +153,7 @@ describe('planStatementsOverlay', () => {
         statementNetAtoms: 7_500_000n,
         workbookNetAtoms: 9_000_000n,
         diffAtoms: -1_500_000n,
+        reason: 'unmatched_charges',
       },
     ]);
 

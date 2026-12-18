@@ -8,12 +8,15 @@ import type { CreditCardStatement, CreditCardStatementFile, StatementTransaction
 
 const CYCLE_MATCH_TOLERANCE_DAYS = 5;
 
+export type CycleDiffReason = 'rounding' | 'adjacent_cycle' | 'prepayment_carry' | 'unmatched_charges';
+
 export interface CycleReconciliationDiff {
   card: string;
   closesOn: string;
   statementNetAtoms: bigint;
   workbookNetAtoms: bigint;
   diffAtoms: bigint;
+  reason: CycleDiffReason;
 }
 
 export interface StatementsOverlayReport {
@@ -80,14 +83,66 @@ function extractHints(txs: readonly PlanTransaction[], receivableAccountCode: st
   });
 }
 
-function workbookDebtTotals(txs: readonly PlanTransaction[]): { withPrepaid: bigint; purchasesOnly: bigint } {
+const absBigInt = (n: bigint) => (n < 0n ? -n : n);
+
+interface RawCycleDiff {
+  card: string;
+  closesOn: string;
+  statementNetAtoms: bigint;
+  workbookNetAtoms: bigint;
+  diffAtoms: bigint;
+  hadPrepayment: boolean;
+}
+
+/** Classifies why a cycle's statement net differed from the workbook debt total. */
+function classifyCycleDiffs(rawDiffs: readonly RawCycleDiff[], prepaidCycleKeys: ReadonlySet<string>, allCycles: readonly PlanCycle[]): CycleReconciliationDiff[] {
+  const prevCycleKey = (card: string, closesOn: string): string | undefined => {
+    const cardCycles = allCycles.filter((c) => c.card === card).toSorted((a, b) => a.closesOn.localeCompare(b.closesOn));
+    const idx = cardCycles.findIndex((c) => c.closesOn === closesOn);
+    return idx > 0 ? `${card}|${cardCycles[idx - 1]!.closesOn}` : undefined;
+  };
+
+  const adjacentIndexes = new Set<number>();
+  for (let i = 0; i < rawDiffs.length; i++) {
+    for (let j = i + 1; j < rawDiffs.length; j++) {
+      const a = rawDiffs[i]!;
+      const b = rawDiffs[j]!;
+      if (a.card !== b.card) continue;
+      if (daysBetween(a.closesOn, b.closesOn) <= 45 && absBigInt(a.diffAtoms + b.diffAtoms) <= 500n) {
+        adjacentIndexes.add(i);
+        adjacentIndexes.add(j);
+      }
+    }
+  }
+
+  return rawDiffs.map((diff, index): CycleReconciliationDiff => {
+    const prevKey = prevCycleKey(diff.card, diff.closesOn);
+    const reason: CycleDiffReason =
+      absBigInt(diff.diffAtoms) <= 500n ? 'rounding'
+        : adjacentIndexes.has(index) ? 'adjacent_cycle'
+          : diff.hadPrepayment || (prevKey !== undefined && prepaidCycleKeys.has(prevKey)) ? 'prepayment_carry'
+            : 'unmatched_charges';
+
+    return {
+      card: diff.card,
+      closesOn: diff.closesOn,
+      statementNetAtoms: diff.statementNetAtoms,
+      workbookNetAtoms: diff.workbookNetAtoms,
+      diffAtoms: diff.diffAtoms,
+      reason,
+    };
+  });
+}
+
+function workbookDebtTotals(txs: readonly PlanTransaction[]): { withPrepaid: bigint; purchasesOnly: bigint; hadPrepayment: boolean } {
   const cardAmount = (tx: PlanTransaction) => {
     const cardLine = tx.lines.find((line) => 'card' in line.account);
     return cardLine ? -cardLine.amountAtoms : 0n;
   };
   const withPrepaid = txs.reduce((sum, tx) => sum + cardAmount(tx), 0n);
   const purchasesOnly = txs.filter((tx) => tx.type === 'PURCHASE').reduce((sum, tx) => sum + cardAmount(tx), 0n);
-  return { withPrepaid, purchasesOnly };
+  const hadPrepayment = txs.some((tx) => tx.type === 'CORRECTION');
+  return { withPrepaid, purchasesOnly, hadPrepayment };
 }
 
 function takeHint(pool: WorkbookHint[], predicate: (hint: WorkbookHint) => boolean): WorkbookHint | undefined {
@@ -253,10 +308,11 @@ export function planStatementsOverlay(
   }
 
   const replacedCycleKeys = new Set<string>();
+  const prepaidCycleKeys = new Set<string>();
   const cycleDateRemap = new Map<string, string>(); // old `card|closesOn` -> new `periodEnd`
   const replacementCycles = new Map<string, PlanCycle>(); // `card|periodEnd` -> PlanCycle
   const addedTransactions: PlanTransaction[] = [];
-  const cycleDiffs: CycleReconciliationDiff[] = [];
+  const rawDiffs: RawCycleDiff[] = [];
 
   let cyclesReplaced = 0;
   let cyclesAdded = 0;
@@ -282,7 +338,7 @@ export function planStatementsOverlay(
       replacementCycles.set(`${cardName}|${stmt.periodEnd}`, newCycle);
 
       const hints: WorkbookHint[] = [];
-      let workbookTotals: { withPrepaid: bigint; purchasesOnly: bigint } | undefined;
+      let workbookTotals: { withPrepaid: bigint; purchasesOnly: bigint; hadPrepayment: boolean } | undefined;
 
       if (matchedCycle) {
         const oldKey = `${matchedCycle.card}|${matchedCycle.closesOn}`;
@@ -293,6 +349,9 @@ export function planStatementsOverlay(
         const wbTxs = workbookDebtByCycle.get(oldKey) ?? [];
         hints.push(...extractHints(wbTxs, receivableAccountCode));
         workbookTotals = workbookDebtTotals(wbTxs);
+        if (workbookTotals.hadPrepayment) {
+          prepaidCycleKeys.add(`${cardName}|${stmt.periodEnd}`);
+        }
         cyclesReplaced++;
       } else {
         cyclesAdded++;
@@ -307,17 +366,17 @@ export function planStatementsOverlay(
       if (workbookTotals !== undefined) {
         const diffWithPrepaid = built.statementNetAtoms - workbookTotals.withPrepaid;
         const diffPurchasesOnly = built.statementNetAtoms - workbookTotals.purchasesOnly;
-        const abs = (n: bigint) => (n < 0n ? -n : n);
         // debt!M holds both mid-cycle prepayments and refunds: match if either total agrees within 1 cent.
-        if (abs(diffWithPrepaid) >= 100n && abs(diffPurchasesOnly) >= 100n) {
-          const closerDiff = abs(diffPurchasesOnly) < abs(diffWithPrepaid) ? diffPurchasesOnly : diffWithPrepaid;
-          const closerWb = abs(diffPurchasesOnly) < abs(diffWithPrepaid) ? workbookTotals.purchasesOnly : workbookTotals.withPrepaid;
-          cycleDiffs.push({
+        if (absBigInt(diffWithPrepaid) >= 100n && absBigInt(diffPurchasesOnly) >= 100n) {
+          const closerDiff = absBigInt(diffPurchasesOnly) < absBigInt(diffWithPrepaid) ? diffPurchasesOnly : diffWithPrepaid;
+          const closerWb = absBigInt(diffPurchasesOnly) < absBigInt(diffWithPrepaid) ? workbookTotals.purchasesOnly : workbookTotals.withPrepaid;
+          rawDiffs.push({
             card: cardName,
             closesOn: stmt.periodEnd,
             statementNetAtoms: built.statementNetAtoms,
             workbookNetAtoms: closerWb,
             diffAtoms: closerDiff,
+            hadPrepayment: workbookTotals.hadPrepayment,
           });
         }
       }
@@ -342,6 +401,8 @@ export function planStatementsOverlay(
       });
       return { ...tx, lines: updatedLines };
     });
+
+  const cycleDiffs = classifyCycleDiffs(rawDiffs, prepaidCycleKeys, cycles);
 
   return {
     plan: {

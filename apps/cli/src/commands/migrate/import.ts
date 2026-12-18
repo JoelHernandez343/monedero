@@ -145,81 +145,167 @@ export async function importWorkbook(
   return options.dryRun ? report : { ...report, result: await executePlan(plan, onProgress) };
 }
 
-function checkingLines(c: CheckingOverlayReport): string[] {
+interface Palette {
+  bold: (s: string) => string;
+  dim: (s: string) => string;
+  cyan: (s: string) => string;
+  gray: (s: string) => string;
+  green: (s: string) => string;
+  yellow: (s: string) => string;
+  red: (s: string) => string;
+}
+
+function makePalette(enabled: boolean): Palette {
+  const wrap = (code: string) => (s: string) => (enabled ? `\u001b[${code}m${s}\u001b[0m` : s);
+  return { bold: wrap('1'), dim: wrap('2'), cyan: wrap('36'), gray: wrap('90'), green: wrap('32'), yellow: wrap('33'), red: wrap('31') };
+}
+
+function padCell(visible: string, styled: string, width: number): string {
+  return `${styled}${' '.repeat(Math.max(0, width - visible.length))}`;
+}
+
+function renderSummaryCard(report: ImportReport, c: Palette): string[] {
+  const { plan } = report;
+  const title = report.dryRun ? 'MIGRATE IMPORT (DRY RUN)' : 'MIGRATE IMPORT';
+  const subtitle = `${report.workbook} up to ${report.until}:`;
+  const columns = [
+    { label: 'Cards', value: String(plan.cards.length), styled: c.bold(String(plan.cards.length)), width: 10 },
+    { label: 'Cycles', value: String(plan.cycles), styled: c.bold(String(plan.cycles)), width: 10 },
+    { label: 'Transactions', value: String(plan.transactions), styled: c.bold(String(plan.transactions)), width: 14 },
+    { label: 'Total movement', value: formatAtoms(plan.movementAtoms), styled: c.bold(c.green(formatAtoms(plan.movementAtoms))), width: 18 },
+  ];
+
+  const divider = c.gray('│');
+  const labelVisible = columns.map((col) => ` ${col.label.padEnd(col.width)} `).join('│');
+  const labelStyled = columns.map((col) => ` ${padCell(col.label, c.dim(col.label), col.width)} `).join(divider);
+  const valueVisible = columns.map((col) => ` ${col.value.padEnd(col.width)} `).join('│');
+  const valueStyled = columns.map((col) => ` ${padCell(col.value, col.styled, col.width)} `).join(divider);
+
+  const innerWidth = Math.max(title.length + 2, subtitle.length + 2, labelVisible.length, valueVisible.length);
+  const border = (s: string) => c.cyan(s);
+
   return [
-    '',
-    `  Checking statement: ${c.bank}/${c.account} (${c.months} months, ${c.periodStart} → ${c.periodEnd})`,
-    `    Workbook cash rows replaced / kept               ${c.workbookCashReplaced} / ${c.workbookCashKept}`,
-    `    Deposits / Withdrawals / Card payments matched   ${c.deposits} / ${c.withdrawals} / ${c.cardPaymentsMatched}`,
-    `    Bucket envelope transfers                        ${String(c.envelopeTransfers).padStart(5)}`,
-    `    Monthly yields                                   ${String(c.yields).padStart(5)} (${formatAtoms(c.totalYieldAtoms)})`,
+    border(`╭${'─'.repeat(innerWidth)}╮`),
+    `${border('│')} ${padCell(title, c.bold(c.cyan(title)), innerWidth - 2)} ${border('│')}`,
+    `${border('│')} ${padCell(subtitle, c.dim(subtitle), innerWidth - 2)} ${border('│')}`,
+    `${border('│')}${padCell(labelVisible, labelStyled, innerWidth)}${border('│')}`,
+    `${border('│')}${padCell(valueVisible, valueStyled, innerWidth)}${border('│')}`,
+    border(`╰${'─'.repeat(innerWidth)}╯`),
   ];
 }
 
-function statementsLines(s: StatementsOverlayReport): string[] {
+function renderTreeSection(title: string, items: readonly string[], c: Palette): string[] {
+  if (items.length === 0) return [];
   return [
+    c.bold(c.cyan(title)),
+    ...items.map((item, i) => `${c.gray(i === items.length - 1 ? '└──' : '├──')} ${item}`),
     '',
-    `  Statement JSONs: ${s.cards.join(', ')}`,
-    `    Cycles replaced from statements                  ${String(s.cyclesReplaced).padStart(5)}`,
-    `    Cycles added beyond workbook                     ${String(s.cyclesAdded).padStart(5)}`,
-    `    Cycles kept from workbook (no statement yet)     ${String(s.cyclesKeptFromWorkbook).padStart(5)}`,
-    `    Statement transactions                           ${String(s.transactionsFromStatements).padStart(5)}`,
-    `    Workbook hints matched (receivable / cat / MSI)  ${s.matchedReceivables} / ${s.matchedCategories} / ${s.matchedInstallments}`,
-    ...(s.cycleDiffs.length > 0
-      ? [
-          `    Cycles differing from workbook debt (${s.cycleDiffs.length}):`,
-          ...s.cycleDiffs.slice(0, 15).map((d) =>
-            `      ${d.card.padEnd(18)} ${d.closesOn}  stmt ${formatAtoms(d.statementNetAtoms)} vs wb ${formatAtoms(d.workbookNetAtoms)} (diff ${formatAtoms(d.diffAtoms)})`),
-        ]
+  ];
+}
+
+const DIFF_REASON_LABEL: Record<StatementsOverlayReport['cycleDiffs'][number]['reason'], string> = {
+  rounding: 'rounding',
+  adjacent_cycle: 'adjacent cycle',
+  prepayment_carry: 'prepayment carry',
+  unmatched_charges: 'unmatched charges',
+};
+
+function statementsSection(s: StatementsOverlayReport, c: Palette): string[] {
+  const byReason = Object.groupBy(s.cycleDiffs, (d) => d.reason);
+  const reasonSummary = (Object.keys(DIFF_REASON_LABEL) as (keyof typeof DIFF_REASON_LABEL)[])
+    .filter((reason) => (byReason[reason]?.length ?? 0) > 0)
+    .map((reason) => `${DIFF_REASON_LABEL[reason]}: ${byReason[reason]?.length ?? 0}`)
+    .join(', ');
+
+  const baseItems = [
+    `${c.dim('cards:')}   ${s.cards.join(', ')}`,
+    `${c.dim('cycles:')}  ${c.green(`${s.cyclesReplaced} replaced`)}, ${s.cyclesAdded} added, ${s.cyclesKeptFromWorkbook} kept from workbook`,
+    `${c.dim('txs:')}     ${s.transactionsFromStatements} from statements ${c.dim(`(matched: ${s.matchedReceivables} receivable, ${s.matchedCategories} cat, ${s.matchedInstallments} MSI)`)}`,
+  ];
+
+  const diffItems = s.cycleDiffs.length > 0
+    ? [
+        `${c.yellow(`diffs (${s.cycleDiffs.length}):`)} ${c.dim(reasonSummary)}`,
+        ...s.cycleDiffs.slice(0, 15).map((d) => {
+          const tag = d.reason === 'unmatched_charges'
+            ? c.yellow(`[${DIFF_REASON_LABEL[d.reason]}]`)
+            : c.dim(`[${DIFF_REASON_LABEL[d.reason]}]`);
+          return `  ${d.card.padEnd(16)} ${d.closesOn}  stmt ${formatAtoms(d.statementNetAtoms)} vs wb ${formatAtoms(d.workbookNetAtoms)} (${formatAtoms(d.diffAtoms)}) ${tag}`;
+        }),
+      ]
+    : [`${c.green('✓ 0 cycle diffs vs workbook')}`];
+
+  return renderTreeSection('Statement JSONs', [...baseItems, ...diffItems], c);
+}
+
+function checkingSection(ch: CheckingOverlayReport, c: Palette): string[] {
+  return renderTreeSection(`Checking statement (${ch.bank}/${ch.account})`, [
+    `${c.dim('period:')}    ${ch.periodStart} → ${ch.periodEnd} ${c.dim(`(${ch.months} months)`)}`,
+    `${c.dim('workbook:')}  ${ch.workbookCashReplaced} cash rows replaced, ${ch.workbookCashKept} kept`,
+    `${c.dim('movements:')} ${ch.deposits} deposits, ${ch.withdrawals} withdrawals, ${c.green(`${ch.cardPaymentsMatched} card payments`)}, ${ch.envelopeTransfers} envelope transfers`,
+    `${c.dim('yields:')}    ${ch.yields} monthly (${c.green(formatAtoms(ch.totalYieldAtoms))})`,
+  ], c);
+}
+
+function parentsSection(p: ParentsReport, c: Palette): string[] {
+  return renderTreeSection(`Parents workbook (${p.sheets} sheets)`, [
+    `${c.dim('recognized:')} ${p.recognized} purchases already on their account`,
+    `${c.dim('new:')}        ${p.recorded.theyOwe} they owe you, ${p.recorded.youOwe} you owe them`,
+    `${c.dim('settled:')}    ${p.settlements} payments matched, ${p.carriesSkipped} carry rows skipped`,
+    ...(p.correctionAtoms !== null ? [`${c.dim('even adj:')}   ${formatAtoms(p.correctionAtoms)}`] : []),
+    ...(p.unlisted.length > 0
+      ? [`${c.yellow(`unlisted:   ${p.unlisted.length} (${formatAtoms(p.unlisted.reduce((sum, u) => sum + u.atoms, 0n))}), see migrate compare`)}`]
       : []),
-  ];
+  ], c);
 }
 
-function parentsLines(p: ParentsReport): string[] {
-  return [
-    '',
-    `  Parents workbook: ${p.sheets} sheets`,
-    `    Purchases already on their account, recognized   ${String(p.recognized).padStart(5)}`,
-    `    New: what they owe you                           ${String(p.recorded.theyOwe).padStart(5)}`,
-    `    New: what you owe them                           ${String(p.recorded.youOwe).padStart(5)}`,
-    `    Payments found in balance!E                      ${String(p.settlements).padStart(5)}`,
-    `    Carry rows skipped (the balance carries them)    ${String(p.carriesSkipped).padStart(5)}`,
-    ...(p.correctionAtoms !== null ? [`    Correction to be even: ${formatAtoms(p.correctionAtoms)}`] : []),
-    ...(p.unlisted.length > 0 ? [`    On their account but on no sheet: ${p.unlisted.length} (${formatAtoms(p.unlisted.reduce((sum, u) => sum + u.atoms, 0n))}), see migrate compare`] : []),
-  ];
-}
-
-export function renderImport(report: ImportReport): string {
+export function renderImport(report: ImportReport, options: { color?: boolean } = {}): string {
+  const useColor = options.color ?? (Boolean(process.stdout.isTTY) && !process.env.NO_COLOR);
+  const c = makePalette(useColor);
   const { plan, result } = report;
-  const lines = [
-    '',
-    `${report.workbook} up to ${report.until}:`,
-    `  Cards            ${plan.cards.length}  (${plan.cards.join(', ')})`,
-    `  Cycles           ${plan.cycles}`,
-    `  MSI              ${plan.installmentPlans} plans, ${plan.linkedInstallments} installments linked to a plan`,
-    `  Fixed charges    ${plan.fixedCharges}  (${plan.skipped.otherPeoplesFixedCharges} of other people skipped)`,
-    `  Transactions     ${plan.transactions}`,
-    ...Object.entries(plan.transactionsByType).map(([type, count]) => `    ${type.padEnd(18)} ${String(count).padStart(5)}`),
-    `  Skipped (after the cutoff date, so plans): ${plan.skipped.futureDebtRows} debt rows, ${plan.skipped.futureBalanceRows} fortnights`,
-    ...(plan.warnings.length > 0
-      ? ['', `  Warnings (${plan.warnings.length}):`, ...plan.warnings.map((w) => `    ${w.address.padEnd(14)} ${w.message}`)]
-      : []),
-    ...(report.statements ? statementsLines(report.statements) : []),
-    ...(report.checking ? checkingLines(report.checking) : []),
-    ...(report.parents ? parentsLines(report.parents) : []),
-    ...(report.pendingWorkbooks.length > 0 ? ['', `  ${report.pendingWorkbooks.join(' and ')}: not imported yet (a later importer will read them).`] : []),
-    '',
-    `  Total movement: ${formatAtoms(plan.movementAtoms)}`,
-    '',
-  ];
-  if (!result) return [...lines, '--dry-run: nothing was sent to the API.', ''].join('\n');
-  const kinds = ['cards', 'cycles', 'schedules', 'transactions'] as const;
+
+  const txBreakdown = Object.entries(plan.transactionsByType)
+    .map(([type, count]) => `${type.toLowerCase()}: ${count}`)
+    .join(', ');
+
+  const workbookSection = renderTreeSection('Workbook', [
+    `${c.dim('cards:')}    ${plan.cards.join(', ')}`,
+    `${c.dim('MSI:')}      ${plan.installmentPlans} plans, ${plan.linkedInstallments} installments linked`,
+    `${c.dim('fixed:')}    ${plan.fixedCharges} charges ${c.dim(`(${plan.skipped.otherPeoplesFixedCharges} of other people skipped)`)}`,
+    `${c.dim('tx types:')} ${txBreakdown}`,
+    `${c.dim('skipped:')}  ${plan.skipped.futureDebtRows} future debt rows, ${plan.skipped.futureBalanceRows} future fortnights`,
+    `${c.dim('movement:')} Total movement: ${formatAtoms(plan.movementAtoms)}`,
+  ], c);
+
+  const warningsSection = plan.warnings.length > 0
+    ? renderTreeSection(`Warnings (${plan.warnings.length})`, plan.warnings.map((w) => `${c.yellow(w.address.padEnd(14))} ${w.message}`), c)
+    : [];
+
+  const pendingNote = report.pendingWorkbooks.length > 0
+    ? [c.dim(`${report.pendingWorkbooks.join(' and ')}: not imported yet (a later importer will read them).`), '']
+    : [];
+
+  const footer = !result
+    ? [c.dim('--dry-run: nothing was sent to the API.'), '']
+    : [
+        ...renderTreeSection('API Result', [
+          ...(['cards', 'cycles', 'schedules', 'transactions'] as const).map(
+            (kind) => `${kind.padEnd(13)} ${String(result.created[kind]).padStart(5)} new, ${String(result.existing[kind]).padStart(5)} already there`,
+          ),
+          ...result.failures.slice(0, 20).map((f) => `${c.red(`✗ ${f.key}:`)} ${f.message}`),
+        ], c),
+      ];
+
   return [
-    ...lines,
-    ...kinds.map((kind) => `  ${kind.padEnd(13)} ${String(result.created[kind]).padStart(5)} new, ${String(result.existing[kind]).padStart(5)} already there`),
-    ...(result.failures.length > 0
-      ? ['', `  ${result.failures.length} transactions failed:`, ...result.failures.slice(0, 20).map((f) => `    ${f.key}: ${f.message}`)]
-      : []),
     '',
+    ...renderSummaryCard(report, c),
+    '',
+    ...workbookSection,
+    ...(report.statements ? statementsSection(report.statements, c) : []),
+    ...(report.checking ? checkingSection(report.checking, c) : []),
+    ...(report.parents ? parentsSection(report.parents, c) : []),
+    ...warningsSection,
+    ...pendingNote,
+    ...footer,
   ].join('\n');
 }
